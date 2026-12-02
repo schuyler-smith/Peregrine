@@ -347,6 +347,7 @@ function toList(obj) {
   const sp = obj.species || [];
   return {
     id: obj.id, name: obj.name || "Life list", count: sp.length,
+    species: sp,
     sci: new Set(sp.map((s) => binom(s.sci)).filter(Boolean)),
     com: new Set(sp.map((s) => normCom(s.com)).filter(Boolean)),
     filename: obj.filename || "", importedAt: obj.importedAt || "",
@@ -977,6 +978,242 @@ document.addEventListener("click", (e) => {
   if (b && !b.disabled) setPriority(state.trip.priority === b.dataset.prio ? "all" : b.dataset.prio);
 });
 
+// ------------------------------------------------------------------ lifelist tab
+const ll = { selected: null, q: "", open: new Set(), shellKey: "", bodyKey: "" };
+let llTaxCache = null;
+
+function llTaxIndex() {
+  if (!ck.all) return null;
+  if (llTaxCache) return llTaxCache;
+  const sorted = ck.all.slice().sort((a, b) => (a.taxonOrder || 0) - (b.taxonOrder || 0));
+  const famMap = new Map();
+  const bySci = new Map();
+  const byCom = new Map();
+  for (const t of sorted) {
+    const fam = t.familyComName || "Other";
+    let f = famMap.get(fam);
+    if (!f) { f = { name: fam, total: 0 }; famMap.set(fam, f); }
+    f.total++;
+    const sKey = binom(t.sciName);
+    if (sKey && !bySci.has(sKey)) bySci.set(sKey, t);
+    const cKey = normCom(t.comName);
+    if (cKey && !byCom.has(cKey)) byCom.set(cKey, t);
+  }
+  llTaxCache = { families: Array.from(famMap.values()), bySci, byCom };
+  return llTaxCache;
+}
+
+function llSelectedLists() {
+  const party = partyLists();
+  if (party.length <= 1 || ll.selected === null) return party;
+  return party.filter((l) => ll.selected.has(l.id));
+}
+
+function llMerged(selected, idx) {
+  const seen = new Map();
+  for (const l of selected) {
+    for (const s of l.species || []) {
+      const t = idx.bySci.get(binom(s.sci)) || idx.byCom.get(normCom(s.com)) || null;
+      const key = t ? t.speciesCode : (binom(s.sci) || normCom(s.com));
+      if (!key) continue;
+      let item = seen.get(key);
+      if (!item) {
+        item = {
+          code: t ? t.speciesCode : "",
+          com: t ? t.comName : (s.com || s.sci),
+          sci: t ? t.sciName : (s.sci || ""),
+          order: t ? (t.taxonOrder ?? 1e9) : 1e9,
+          fam: t ? (t.familyComName || "Other") : null,
+          who: [l.name],
+        };
+        seen.set(key, item);
+      } else if (!item.who.includes(l.name)) {
+        item.who.push(l.name);
+      }
+    }
+  }
+  const byFam = new Map();
+  const unmatched = [];
+  for (const item of seen.values()) {
+    if (item.fam) {
+      let arr = byFam.get(item.fam);
+      if (!arr) { arr = []; byFam.set(item.fam, arr); }
+      arr.push(item);
+    } else {
+      unmatched.push(item);
+    }
+  }
+  for (const arr of byFam.values()) arr.sort((a, b) => a.order - b.order || a.com.localeCompare(b.com));
+  unmatched.sort((a, b) => a.com.localeCompare(b.com));
+  return { total: seen.size, byFam, unmatched };
+}
+
+function renderLifelist() {
+  const box = $("#lifelist");
+  const party = partyLists();
+  const selected = llSelectedLists();
+  const selIds = selected.map((l) => l.id).join(",");
+  const taxState = ck.all ? "ok:" + ck.all.length : ck.allLoading ? "loading" : "err:" + (ck.allError || "");
+  const shellKey = lifeKey() + "|" + selIds + "|" + taxState;
+  if (shellKey !== ll.shellKey) {
+    ll.shellKey = shellKey;
+    ll.bodyKey = "";
+    if (!state.lists.length) {
+      box.innerHTML = `<h2 class="party-h">Life list</h2>
+        <div class="empty">No life lists yet. <a data-open-settings>Import them in Settings</a> to browse your life list by bird family.</div>`;
+      return;
+    }
+    if (!party.length) {
+      box.innerHTML = `<h2 class="party-h">Life list</h2>
+        <div class="empty">Nobody with a life list is ticked in this trip's birding party. Pick who's coming in the Party tab.</div>`;
+      return;
+    }
+    let html = `<h2 class="party-h">Life list</h2>`;
+    if (party.length > 1) {
+      html += `<div class="ll-who" role="group" aria-label="Include life lists">${party.map((l) => {
+        const on = selected.includes(l);
+        return `<label class="ll-pick ${on ? "on" : ""}"><input type="checkbox" data-ll-who="${esc(l.id)}" ${on ? "checked" : ""}><b>${esc(l.name)}</b> <span class="fine">(${l.count})</span></label>`;
+      }).join("")}</div>`;
+    }
+    if (!ck.all) {
+      if (ck.allLoading) {
+        html += `<div class="loading-box">Loading eBird's bird families…</div>`;
+      } else if (ck.allError) {
+        html += `<div class="nudge" style="background:#f7e1da;border-color:#e3b3a4">Couldn't load bird families from eBird (${esc(ck.allError)}). ${/key|settings/i.test(ck.allError) ? `<a data-open-settings>Open Settings</a> · ` : ""}<a data-ll-tax-retry>Try again</a></div>`;
+      } else {
+        setTimeout(() => loadAllTaxonomy());
+        html += `<div class="loading-box">Loading eBird's bird families…</div>`;
+      }
+      box.innerHTML = html;
+      return;
+    }
+    html += `<div id="llSummary"></div>
+      <div class="ll-bar">
+        <input id="llSearch" type="search" placeholder="Find a bird or family…" value="${esc(ll.q)}" aria-label="Find a bird or family">
+        <button type="button" class="ghost small" id="llToggleAll">Expand all</button>
+      </div>
+      <div id="llFams" class="ll-fams"></div>`;
+    box.innerHTML = html;
+  }
+  if (ck.all && party.length) renderLifelistBody(selected);
+}
+
+function llRowHTML(b, multi) {
+  const link = b.code
+    ? `<a href="https://ebird.org/species/${encodeURIComponent(b.code)}" target="_blank" rel="noopener">${esc(b.com)}</a>`
+    : `<b>${esc(b.com)}</b>`;
+  return `<li><div>${link}<div class="sci">${esc(b.sci)}</div></div>${multi ? `<span class="ll-owners">${esc(b.who.join(", "))}</span>` : ""}</li>`;
+}
+
+function renderLifelistBody(selected) {
+  const famsEl = $("#llFams");
+  const sumEl = $("#llSummary");
+  if (!famsEl || !sumEl) return;
+  const openKey = Array.from(ll.open).sort().join("|");
+  const bodyKey = selected.map((l) => l.id + ":" + l.count).join(",") + "|" + ll.q + "|" + openKey;
+  if (bodyKey === ll.bodyKey) return;
+  ll.bodyKey = bodyKey;
+  if (!selected.length) {
+    sumEl.innerHTML = "";
+    famsEl.innerHTML = `<div class="empty">Tick at least one person above to view their life list.</div>`;
+    return;
+  }
+  const idx = llTaxIndex();
+  const merged = llMerged(selected, idx);
+  const multi = selected.length > 1;
+  const seenFams = idx.families.filter((f) => (merged.byFam.get(f.name) || []).length > 0).length;
+  sumEl.innerHTML = `<p class="big plain"><b>${merged.total}</b>species <span class="ll-fam-tot">in ${seenFams} of ${idx.families.length} families</span></p>`;
+  const q = ll.q.toLowerCase();
+  const nonEmptyFams = [];
+  let html = "";
+  for (const f of idx.families) {
+    const birds = merged.byFam.get(f.name) || [];
+    if (birds.length) nonEmptyFams.push(f.name);
+    let show = birds;
+    if (q) {
+      const famMatch = f.name.toLowerCase().includes(q);
+      show = famMatch ? birds : birds.filter((b) => (b.com || "").toLowerCase().includes(q) || (b.sci || "").toLowerCase().includes(q));
+      if (!famMatch && !show.length) continue;
+    }
+    if (show.length) {
+      const open = q ? true : ll.open.has(f.name);
+      html += `<details class="ll-fam" data-ll-fam="${esc(f.name)}" ${open ? "open" : ""}>
+        <summary class="ll-fam-h"><span class="ll-fam-name">${esc(f.name)}</span><span class="ll-fam-cnt">${birds.length} / ${f.total}</span></summary>
+        <ul class="ll-list">${show.map((b) => llRowHTML(b, multi)).join("")}</ul>
+      </details>`;
+    } else {
+      html += `<div class="ll-fam zero"><div class="ll-fam-h"><span class="ll-fam-name">${esc(f.name)}</span><span class="ll-fam-cnt">${birds.length} / ${f.total}</span></div></div>`;
+    }
+  }
+  if (merged.unmatched.length) {
+    const show = q ? merged.unmatched.filter((b) => "other unmatched".includes(q) || (b.com || "").toLowerCase().includes(q) || (b.sci || "").toLowerCase().includes(q)) : merged.unmatched;
+    if (show.length) {
+      nonEmptyFams.push("__unmatched__");
+      const open = q ? true : ll.open.has("__unmatched__");
+      html += `<details class="ll-fam" data-ll-fam="__unmatched__" ${open ? "open" : ""}>
+        <summary class="ll-fam-h"><span class="ll-fam-name">Other / Unmatched</span><span class="ll-fam-cnt">${merged.unmatched.length}</span></summary>
+        <ul class="ll-list">${show.map((b) => llRowHTML(b, multi)).join("")}</ul>
+      </details>`;
+    }
+  }
+  famsEl.innerHTML = html || `<div class="empty">No birds or families match “${esc(ll.q)}”.</div>`;
+  const btn = $("#llToggleAll");
+  if (btn) {
+    const allOpen = nonEmptyFams.length > 0 && nonEmptyFams.every((n) => ll.open.has(n));
+    btn.textContent = allOpen ? "Collapse all" : "Expand all";
+    btn.dataset.allOpen = allOpen ? "1" : "0";
+    btn.disabled = !nonEmptyFams.length || !!q;
+  }
+}
+
+$("#lifelist").addEventListener("change", (e) => {
+  if (!e.target.matches("[data-ll-who]")) return;
+  const party = partyLists();
+  const checked = $$("[data-ll-who]", $("#lifelist")).filter((c) => c.checked).map((c) => c.dataset.llWho);
+  ll.selected = checked.length === party.length ? null : new Set(checked);
+  render();
+});
+$("#lifelist").addEventListener("input", (e) => {
+  if (e.target.id === "llSearch") {
+    ll.q = e.target.value.trim();
+    renderLifelistBody(llSelectedLists());
+  }
+});
+$("#lifelist").addEventListener("click", (e) => {
+  if (e.target.closest("[data-ll-tax-retry]")) {
+    e.preventDefault();
+    ck.allError = "";
+    loadAllTaxonomy();
+    return;
+  }
+  if (e.target.id === "llToggleAll") {
+    const idx = llTaxIndex();
+    if (!idx) return;
+    if (e.target.dataset.allOpen === "1") {
+      ll.open.clear();
+    } else {
+      const merged = llMerged(llSelectedLists(), idx);
+      for (const f of idx.families) if ((merged.byFam.get(f.name) || []).length) ll.open.add(f.name);
+      if (merged.unmatched.length) ll.open.add("__unmatched__");
+    }
+    renderLifelistBody(llSelectedLists());
+  }
+});
+$("#lifelist").addEventListener("toggle", (e) => {
+  const d = e.target;
+  if (!d.matches("details[data-ll-fam]") || ll.q) return;
+  const fam = d.dataset.llFam;
+  if (d.open) ll.open.add(fam); else ll.open.delete(fam);
+  ll.bodyKey = "";
+  const btn = $("#llToggleAll");
+  if (btn) {
+    const details = $$("details[data-ll-fam]", $("#llFams"));
+    const allOpen = details.length > 0 && details.every((x) => x.open);
+    btn.textContent = allOpen ? "Collapse all" : "Expand all";
+    btn.dataset.allOpen = allOpen ? "1" : "0";
+  }
+}, true);
+
 // ------------------------------------------------------------------ render loop
 let rafPending = false;
 const lastKeys = { stop: "", whole: "" };
@@ -1001,6 +1238,7 @@ function render() {
       if (key !== lastKeys.whole) { lastKeys.whole = key; renderWholeTab(); }
     }
     renderParty();
+    if (state.tab === "lifelist") renderLifelist();
     if (prefs.view === "checklist") renderChecklist();
   });
 }
@@ -1012,8 +1250,11 @@ function setTab(tab) {
   $("#tab-stop").hidden = tab !== "stop";
   $("#tab-whole").hidden = tab !== "whole";
   $("#tab-party").hidden = tab !== "party";
-  $("#filters").hidden = tab === "trip" || tab === "party";
+  $("#tab-lifelist").hidden = tab !== "lifelist";
+  $("#filters").hidden = tab === "trip" || tab === "party" || tab === "lifelist";
   lastKeys.stop = lastKeys.whole = "";
+  ll.shellKey = ll.bodyKey = "";
+  if (tab === "lifelist" && !ck.all && !ck.allLoading) loadAllTaxonomy();
   render();
 }
 $$(".tabs button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
@@ -2238,15 +2479,19 @@ $("#ckLifers").addEventListener("change", (e) => { ck.lifers = e.target.checked;
 async function loadAllTaxonomy() {
   if (ck.all || ck.allLoading) return;
   ck.allLoading = true;
+  ck.allError = "";
   showAddResults();
+  if (state.tab === "lifelist") render();
   try {
     const res = await api("/api/ebird/ref/taxonomy/ebird?fmt=json&cat=species");
     ck.all = Array.isArray(res) ? res : [];
+    llTaxCache = null;
   } catch (e) {
     ck.allError = e.message;
   }
   ck.allLoading = false;
   showAddResults();
+  if (state.tab === "lifelist") render();
 }
 function showAddResults() {
   const ul = $("#ckAddRes");
