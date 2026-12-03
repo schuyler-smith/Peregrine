@@ -105,7 +105,7 @@ function savePrefs() { try { localStorage.setItem(PREFS_KEY, JSON.stringify(pref
 /* The trip's party is a list of life-list ids (null = everyone who has a list).
    priority is "all" or one list id: whose lifers count most. */
 function blankTrip() {
-  return { id: null, v: 2, name: "", date: "", window: 7, stops: [], stars: [], party: null, priority: "all", checklist: cleanChecklist(null) };
+  return { id: null, v: 2, name: "", date: "", window: 7, stops: [], stars: [], starFamilies: [], party: null, priority: "all", checklist: cleanChecklist(null) };
 }
 /* Dates: stop 1 is on the trip's start date; every later stop is the day after the
    stop before it, unless it has its own date, which then restarts the chain. */
@@ -401,11 +401,25 @@ function liferTagHTML(sp) {
   const multi = partyLists().length > 1;
   return `<span class="lifer-tag ${isLifer(sp) ? "" : "other"}">${multi ? "Lifer: " + who.map((l) => esc(l.name)).join(", ") : "Lifer"}</span>`;
 }
-function isStarred(sp) { return (state.trip.stars || []).includes(sp.code); }
+function isDirectlyStarred(sp) { return (state.trip.stars || []).includes(sp.code); }
+function familyOfCode(code) { return llTaxIndex()?.byCode.get(code)?.familyComName || ""; }
+function isFamilyStarred(fam) { return !!(fam && (state.trip.starFamilies || []).includes(fam)); }
+function isStarredByFamily(sp) {
+  return !!(state.trip.starFamilies && state.trip.starFamilies.length && isFamilyStarred(familyOfCode(sp.code)));
+}
+function isStarred(sp) { return isDirectlyStarred(sp) || isStarredByFamily(sp); }
 function toggleStar(code) {
   const st = new Set(state.trip.stars || []);
   if (st.has(code)) st.delete(code); else st.add(code);
   state.trip.stars = Array.from(st);
+  hsVersion++;
+  markDirty();
+  render();
+}
+function toggleStarFamily(fam) {
+  const st = new Set(state.trip.starFamilies || []);
+  if (st.has(fam)) st.delete(fam); else st.add(fam);
+  state.trip.starFamilies = Array.from(st);
   hsVersion++;
   markDirty();
   render();
@@ -794,12 +808,19 @@ function applyFilters(species) {
 
 function spRow(s, extra = "", titleText = "") {
   const lifer = isLifer(s);
-  const on = isStarred(s);
+  const direct = isDirectlyStarred(s);
+  const byFam = !direct && isStarredByFamily(s);
+  const on = direct || byFam;
   const tier = tierOf(s.p);
   const barTitle = titleText || (s.p ? `Reported on ${pct(s.p)} of sampled days` : "Not in the historic sample; seen nearby in the last 30 days");
+  const starTip = direct
+    ? "Remove from targets"
+    : byFam
+      ? `Target via starred family (${familyOfCode(s.code)}). Click to also star this species.`
+      : "Star as a target";
   return `<li class="sp ${tier} ${lifer ? "lifer" : ""} ${on ? "starred" : ""}">
     <div>
-      <button class="star-btn ${on ? "on" : ""}" data-star="${esc(s.code)}" title="${on ? "Remove from targets" : "Star as a target"}" aria-pressed="${on}">${on ? "★" : "☆"}</button><a href="https://ebird.org/species/${encodeURIComponent(s.code)}" target="_blank" rel="noopener">${esc(s.com)}</a>${liferTagHTML(s)}${s.recent ? `<span class="tag" title="Reported within 25 km in the last 30 days">recent nearby</span>` : ""}
+      <button class="star-btn ${on ? "on" : ""} ${byFam ? "via-fam" : ""}" data-star="${esc(s.code)}" title="${esc(starTip)}" aria-pressed="${on}">${on ? "★" : "☆"}</button><a href="https://ebird.org/species/${encodeURIComponent(s.code)}" target="_blank" rel="noopener">${esc(s.com)}</a>${liferTagHTML(s)}${s.recent ? `<span class="tag" title="Reported within 25 km in the last 30 days">recent nearby</span>` : ""}
       <div class="sci">${esc(s.sci)}</div>${extra}
     </div>
     <div class="sp-bar" title="${esc(barTitle)}"><div class="bar"><i style="width:${Math.max(2, Math.round(s.p * 100))}%"></i></div><span class="pct">${s.p ? pct(s.p) : "—"}</span></div>
@@ -979,7 +1000,7 @@ document.addEventListener("click", (e) => {
 });
 
 // ------------------------------------------------------------------ lifelist tab
-const ll = { selected: null, q: "", open: new Set(), shellKey: "", bodyKey: "" };
+const ll = { selected: null, q: "", showMissing: false, showMissingFams: new Set(), open: new Set(), shellKey: "", bodyKey: "" };
 let llTaxCache = null;
 
 function llTaxIndex() {
@@ -987,19 +1008,22 @@ function llTaxIndex() {
   if (llTaxCache) return llTaxCache;
   const sorted = ck.all.slice().sort((a, b) => (a.taxonOrder || 0) - (b.taxonOrder || 0));
   const famMap = new Map();
+  const byCode = new Map();
   const bySci = new Map();
   const byCom = new Map();
   for (const t of sorted) {
     const fam = t.familyComName || "Other";
     let f = famMap.get(fam);
-    if (!f) { f = { name: fam, total: 0 }; famMap.set(fam, f); }
+    if (!f) { f = { name: fam, total: 0, species: [] }; famMap.set(fam, f); }
     f.total++;
+    f.species.push(t);
+    if (t.speciesCode) byCode.set(t.speciesCode, t);
     const sKey = binom(t.sciName);
     if (sKey && !bySci.has(sKey)) bySci.set(sKey, t);
     const cKey = normCom(t.comName);
     if (cKey && !byCom.has(cKey)) byCom.set(cKey, t);
   }
-  llTaxCache = { families: Array.from(famMap.values()), bySci, byCom };
+  llTaxCache = { families: Array.from(famMap.values()), byCode, bySci, byCom };
   return llTaxCache;
 }
 
@@ -1011,11 +1035,13 @@ function llSelectedLists() {
 
 function llMerged(selected, idx) {
   const seen = new Map();
+  const seenCodes = new Set();
   for (const l of selected) {
     for (const s of l.species || []) {
       const t = idx.bySci.get(binom(s.sci)) || idx.byCom.get(normCom(s.com)) || null;
       const key = t ? t.speciesCode : (binom(s.sci) || normCom(s.com));
       if (!key) continue;
+      if (t && t.speciesCode) seenCodes.add(t.speciesCode);
       let item = seen.get(key);
       if (!item) {
         item = {
@@ -1045,7 +1071,7 @@ function llMerged(selected, idx) {
   }
   for (const arr of byFam.values()) arr.sort((a, b) => a.order - b.order || a.com.localeCompare(b.com));
   unmatched.sort((a, b) => a.com.localeCompare(b.com));
-  return { total: seen.size, byFam, unmatched };
+  return { total: seen.size, seenCodes, byFam, unmatched };
 }
 
 function renderLifelist() {
@@ -1090,6 +1116,7 @@ function renderLifelist() {
     html += `<div id="llSummary"></div>
       <div class="ll-bar">
         <input id="llSearch" type="search" placeholder="Find a bird or family…" value="${esc(ll.q)}" aria-label="Find a bird or family">
+        <label class="ll-miss-opt" title="Show missing species inside every family (and search them)"><input type="checkbox" id="llShowMissing" ${ll.showMissing ? "checked" : ""}> Missing</label>
         <button type="button" class="ghost small" id="llToggleAll">Expand all</button>
       </div>
       <div id="llFams" class="ll-fams"></div>`;
@@ -1098,11 +1125,25 @@ function renderLifelist() {
   if (ck.all && party.length) renderLifelistBody(selected);
 }
 
-function llRowHTML(b, multi) {
+function llRowHTML(b, multi, missing = false) {
+  const direct = b.code && isDirectlyStarred(b);
+  const byFam = b.code && !direct && isStarredByFamily(b);
+  const on = direct || byFam;
+  const starTip = direct
+    ? "Remove from targets"
+    : byFam
+      ? `Target via starred family (${familyOfCode(b.code)}). Click to also star this species.`
+      : "Star as a target";
+  const starBtn = b.code
+    ? `<button type="button" class="star-btn ${on ? "on" : ""} ${byFam ? "via-fam" : ""}" data-star="${esc(b.code)}" title="${esc(starTip)}" aria-pressed="${on}">${on ? "★" : "☆"}</button>`
+    : "";
   const link = b.code
     ? `<a href="https://ebird.org/species/${encodeURIComponent(b.code)}" target="_blank" rel="noopener">${esc(b.com)}</a>`
     : `<b>${esc(b.com)}</b>`;
-  return `<li><div>${link}<div class="sci">${esc(b.sci)}</div></div>${multi ? `<span class="ll-owners">${esc(b.who.join(", "))}</span>` : ""}</li>`;
+  return `<li class="${missing ? "ll-miss" : ""} ${on ? "starred" : ""}">
+    <div class="ll-sp-main">${starBtn}<div>${link}<div class="sci">${esc(b.sci)}</div></div></div>
+    ${!missing && multi ? `<span class="ll-owners">${esc(b.who.join(", "))}</span>` : ""}
+  </li>`;
 }
 
 function renderLifelistBody(selected) {
@@ -1110,7 +1151,9 @@ function renderLifelistBody(selected) {
   const sumEl = $("#llSummary");
   if (!famsEl || !sumEl) return;
   const openKey = Array.from(ll.open).sort().join("|");
-  const bodyKey = selected.map((l) => l.id + ":" + l.count).join(",") + "|" + ll.q + "|" + openKey;
+  const missKey = (ll.showMissing ? "1" : "0") + ":" + Array.from(ll.showMissingFams).sort().join("|");
+  const starsKey = JSON.stringify([state.trip.stars, state.trip.starFamilies]);
+  const bodyKey = selected.map((l) => l.id + ":" + l.count).join(",") + "|" + ll.q + "|" + openKey + "|" + missKey + "|" + starsKey;
   if (bodyKey === ll.bodyKey) return;
   ll.bodyKey = bodyKey;
   if (!selected.length) {
@@ -1122,28 +1165,71 @@ function renderLifelistBody(selected) {
   const merged = llMerged(selected, idx);
   const multi = selected.length > 1;
   const seenFams = idx.families.filter((f) => (merged.byFam.get(f.name) || []).length > 0).length;
-  sumEl.innerHTML = `<p class="big plain"><b>${merged.total}</b>species <span class="ll-fam-tot">in ${seenFams} of ${idx.families.length} families</span></p>`;
+  const starFamN = (state.trip.starFamilies || []).length;
+  const starSpN = (state.trip.stars || []).length;
+  const starNote = [
+    starFamN ? `${starFamN} famil${starFamN === 1 ? "y" : "ies"}` : "",
+    starSpN ? `${starSpN} species` : "",
+  ].filter(Boolean).join(", ");
+  sumEl.innerHTML = `<p class="big plain"><b>${merged.total}</b>species <span class="ll-fam-tot">in ${seenFams} of ${idx.families.length} families${starNote ? ` · <span class="ll-star-note">★ ${starNote} targeted</span>` : ""}</span></p>`;
   const q = ll.q.toLowerCase();
   const nonEmptyFams = [];
   let html = "";
   for (const f of idx.families) {
     const birds = merged.byFam.get(f.name) || [];
     if (birds.length) nonEmptyFams.push(f.name);
-    let show = birds;
+    const famStar = isFamilyStarred(f.name);
+    const showMissForFam = ll.showMissing || ll.showMissingFams.has(f.name) || birds.length === 0;
+    let showSeen = birds;
+    let showMiss = null;
     if (q) {
       const famMatch = f.name.toLowerCase().includes(q);
-      show = famMatch ? birds : birds.filter((b) => (b.com || "").toLowerCase().includes(q) || (b.sci || "").toLowerCase().includes(q));
-      if (!famMatch && !show.length) continue;
+      showSeen = famMatch ? birds : birds.filter((b) => (b.com || "").toLowerCase().includes(q) || (b.sci || "").toLowerCase().includes(q));
+      if (showMissForFam) {
+        const allMiss = f.species.filter((t) => !merged.seenCodes.has(t.speciesCode));
+        showMiss = (famMatch ? allMiss : allMiss.filter((t) => (t.comName || "").toLowerCase().includes(q) || (t.sciName || "").toLowerCase().includes(q)))
+          .map((t) => ({ code: t.speciesCode, com: t.comName, sci: t.sciName }));
+      }
+      if (!famMatch && !showSeen.length && !(showMiss && showMiss.length)) continue;
     }
-    if (show.length) {
-      const open = q ? true : ll.open.has(f.name);
-      html += `<details class="ll-fam" data-ll-fam="${esc(f.name)}" ${open ? "open" : ""}>
-        <summary class="ll-fam-h"><span class="ll-fam-name">${esc(f.name)}</span><span class="ll-fam-cnt">${birds.length} / ${f.total}</span></summary>
-        <ul class="ll-list">${show.map((b) => llRowHTML(b, multi)).join("")}</ul>
-      </details>`;
-    } else {
-      html += `<div class="ll-fam zero"><div class="ll-fam-h"><span class="ll-fam-name">${esc(f.name)}</span><span class="ll-fam-cnt">${birds.length} / ${f.total}</span></div></div>`;
+    const open = q ? (showSeen.length > 0 || (showMiss && showMiss.length > 0)) : ll.open.has(f.name);
+    let inner = "";
+    if (open) {
+      if (showSeen.length) {
+        inner += `<ul class="ll-list">${showSeen.map((b) => llRowHTML(b, multi, false)).join("")}</ul>`;
+      }
+      const missTotal = f.total - birds.length;
+      if (missTotal > 0) {
+        const missList = showMiss !== null
+          ? showMiss
+          : (showMissForFam
+            ? f.species.filter((t) => !merged.seenCodes.has(t.speciesCode)).map((t) => ({ code: t.speciesCode, com: t.comName, sci: t.sciName }))
+            : null);
+        if (birds.length > 0) {
+          if (ll.showMissing) {
+            if (missList && missList.length) {
+              inner += `<div class="ll-miss-head">Missing (${missList.length}${q && missList.length !== missTotal ? ` of ${missTotal}` : ""})</div>`;
+            }
+          } else {
+            const missOn = ll.showMissingFams.has(f.name);
+            inner += `<div class="ll-miss-bar"><button type="button" class="link-btn" data-ll-miss="${esc(f.name)}" aria-expanded="${missOn}">${missOn ? "▾ Hide" : "▸ Show"} ${missTotal} missing species</button></div>`;
+          }
+        }
+        if (missList && missList.length) {
+          inner += `<ul class="ll-list ll-miss-list">${missList.map((b) => llRowHTML(b, false, true)).join("")}</ul>`;
+        }
+      }
     }
+    html += `<details class="ll-fam ${birds.length ? "" : "zero"} ${famStar ? "starred" : ""}" data-ll-fam="${esc(f.name)}" ${open ? "open" : ""}>
+      <summary class="ll-fam-h">
+        <span class="ll-fam-name">${esc(f.name)}</span>
+        <span class="ll-fam-right">
+          <span class="ll-fam-cnt">${birds.length} / ${f.total}</span>
+          <button type="button" class="star-btn ${famStar ? "on" : ""}" data-star-fam="${esc(f.name)}" title="${famStar ? "Remove family from targets" : "Star family to prioritize as targets"}" aria-pressed="${famStar}">${famStar ? "★" : "☆"}</button>
+        </span>
+      </summary>
+      ${inner}
+    </details>`;
   }
   if (merged.unmatched.length) {
     const show = q ? merged.unmatched.filter((b) => "other unmatched".includes(q) || (b.com || "").toLowerCase().includes(q) || (b.sci || "").toLowerCase().includes(q)) : merged.unmatched;
@@ -1152,7 +1238,7 @@ function renderLifelistBody(selected) {
       const open = q ? true : ll.open.has("__unmatched__");
       html += `<details class="ll-fam" data-ll-fam="__unmatched__" ${open ? "open" : ""}>
         <summary class="ll-fam-h"><span class="ll-fam-name">Other / Unmatched</span><span class="ll-fam-cnt">${merged.unmatched.length}</span></summary>
-        <ul class="ll-list">${show.map((b) => llRowHTML(b, multi)).join("")}</ul>
+        ${open ? `<ul class="ll-list">${show.map((b) => llRowHTML(b, multi, false)).join("")}</ul>` : ""}
       </details>`;
     }
   }
@@ -1167,11 +1253,15 @@ function renderLifelistBody(selected) {
 }
 
 $("#lifelist").addEventListener("change", (e) => {
-  if (!e.target.matches("[data-ll-who]")) return;
-  const party = partyLists();
-  const checked = $$("[data-ll-who]", $("#lifelist")).filter((c) => c.checked).map((c) => c.dataset.llWho);
-  ll.selected = checked.length === party.length ? null : new Set(checked);
-  render();
+  if (e.target.matches("[data-ll-who]")) {
+    const party = partyLists();
+    const checked = $$("[data-ll-who]", $("#lifelist")).filter((c) => c.checked).map((c) => c.dataset.llWho);
+    ll.selected = checked.length === party.length ? null : new Set(checked);
+    render();
+  } else if (e.target.id === "llShowMissing") {
+    ll.showMissing = e.target.checked;
+    renderLifelistBody(llSelectedLists());
+  }
 });
 $("#lifelist").addEventListener("input", (e) => {
   if (e.target.id === "llSearch") {
@@ -1180,6 +1270,22 @@ $("#lifelist").addEventListener("input", (e) => {
   }
 });
 $("#lifelist").addEventListener("click", (e) => {
+  const starFam = e.target.closest("[data-star-fam]");
+  if (starFam) {
+    e.preventDefault();
+    e.stopPropagation();
+    toggleStarFamily(starFam.dataset.starFam);
+    return;
+  }
+  const missBtn = e.target.closest("[data-ll-miss]");
+  if (missBtn) {
+    e.preventDefault();
+    const fam = missBtn.dataset.llMiss;
+    if (ll.showMissingFams.has(fam)) ll.showMissingFams.delete(fam);
+    else ll.showMissingFams.add(fam);
+    renderLifelistBody(llSelectedLists());
+    return;
+  }
   if (e.target.closest("[data-ll-tax-retry]")) {
     e.preventDefault();
     ck.allError = "";
@@ -1203,15 +1309,10 @@ $("#lifelist").addEventListener("toggle", (e) => {
   const d = e.target;
   if (!d.matches("details[data-ll-fam]") || ll.q) return;
   const fam = d.dataset.llFam;
+  const wasOpen = ll.open.has(fam);
+  if (d.open === wasOpen) return;
   if (d.open) ll.open.add(fam); else ll.open.delete(fam);
-  ll.bodyKey = "";
-  const btn = $("#llToggleAll");
-  if (btn) {
-    const details = $$("details[data-ll-fam]", $("#llFams"));
-    const allOpen = details.length > 0 && details.every((x) => x.open);
-    btn.textContent = allOpen ? "Collapse all" : "Expand all";
-    btn.dataset.allOpen = allOpen ? "1" : "0";
-  }
+  renderLifelistBody(llSelectedLists());
 }, true);
 
 // ------------------------------------------------------------------ render loop
@@ -1226,7 +1327,7 @@ function render() {
     renderHotspotLayer();
     updateStopStatuses();
     renderFindAll();
-    const common = JSON.stringify([state.filters, lifeKey(), prefs, state.trip.name, state.trip.date, state.trip.window, state.trip.stops.map((s) => [s.id, s.name, stopDate(s)]), state.trip.stars, hsVersion]);
+    const common = JSON.stringify([state.filters, lifeKey(), prefs, state.trip.name, state.trip.date, state.trip.window, state.trip.stops.map((s) => [s.id, s.name, stopDate(s)]), state.trip.stars, state.trip.starFamilies, hsVersion]);
     if (state.tab === "stop") {
       const r = state.results.get(state.selected);
       const selStop = stopById(state.selected);
@@ -1398,6 +1499,7 @@ function loadTrip(trip, { clean = true } = {}) {
     name: trip.name || "",
     v: 2,
     stars: Array.isArray(trip.stars) ? trip.stars.filter((x) => typeof x === "string") : [],
+    starFamilies: Array.isArray(trip.starFamilies) ? trip.starFamilies.filter((x) => typeof x === "string") : [],
     party: Array.isArray(trip.party) ? trip.party.filter((x) => typeof x === "string") : null,
     priority: typeof trip.priority === "string" ? trip.priority : "all",
     checklist: cleanChecklist(trip.checklist),
@@ -1433,6 +1535,7 @@ function loadTrip(trip, { clean = true } = {}) {
   dateAsked = false;
   updateDateNeed();
   if (clean) markClean(); else markDirty();
+  if (state.trip.starFamilies.length && !ck.all && !ck.allLoading) loadAllTaxonomy();
   renderStops();
   fitToStops();
   render();
@@ -1866,16 +1969,21 @@ function driveHTML(h) {
 
 function birdValue(sp) {
   const base = 0.25 + (sp.p || 0);
-  if (isStarred(sp)) return 100 * base;
-  if (!lifeOn()) return base;
+  if (isDirectlyStarred(sp)) return 100 * base;
+  const famStar = isStarredByFamily(sp);
+  if (!lifeOn()) return (famStar ? 50 : 1) * base;
   const who = liferFor(sp);
   const pl = priorityList();
+  let mult;
   if (pl) {
     const mine = who.includes(pl);
     const others = who.length - (mine ? 1 : 0);
-    return (mine ? 1 + 0.05 * others : 0.01 + 0.01 * others) * base;
+    mult = mine ? 1 + 0.05 * others : 0.01 + 0.01 * others;
+  } else {
+    mult = who.length || 0.01;
   }
-  return (who.length || 0.01) * base;
+  if (famStar) return (who.length ? 50 * mult : 10) * base;
+  return mult * base;
 }
 
 function* combos(n, k, start = 0, acc = []) {
@@ -2129,7 +2237,7 @@ function renderHotspotLayer() {
   const r = stop && state.results.get(stop.id);
   let plan = null;
   if (stop && r && r.status === "done" && state.tab === "stop") plan = planHotspots(stop, r.data);
-  const key = plan ? stop.id + hsVersion + lifeKey() + JSON.stringify(prefs) + plan.steps.map((s) => s.hotspot.locId).join(",") + JSON.stringify(state.trip.stars) : "";
+  const key = plan ? stop.id + hsVersion + lifeKey() + JSON.stringify(prefs) + plan.steps.map((s) => s.hotspot.locId).join(",") + JSON.stringify([state.trip.stars, state.trip.starFamilies]) : "";
   if (key === hotspotLayerKey) return;
   hotspotLayerKey = key;
   hotspotLayer.clearLayers();
@@ -2491,7 +2599,8 @@ async function loadAllTaxonomy() {
   }
   ck.allLoading = false;
   showAddResults();
-  if (state.tab === "lifelist") render();
+  if (state.trip.starFamilies && state.trip.starFamilies.length) hsVersion++;
+  if (state.tab === "lifelist" || (state.trip.starFamilies && state.trip.starFamilies.length)) render();
 }
 function showAddResults() {
   const ul = $("#ckAddRes");
