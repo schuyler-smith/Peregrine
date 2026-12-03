@@ -1000,7 +1000,7 @@ document.addEventListener("click", (e) => {
 });
 
 // ------------------------------------------------------------------ lifelist tab
-const ll = { selected: null, q: "", showMissing: false, showMissingFams: new Set(), open: new Set(), shellKey: "", bodyKey: "" };
+const ll = { selected: null, q: "", showSeen: true, showNotSeen: true, starredOnly: false, open: new Set(), shellKey: "", bodyKey: "" };
 let llTaxCache = null;
 
 function llTaxIndex() {
@@ -1035,13 +1035,12 @@ function llSelectedLists() {
 
 function llMerged(selected, idx) {
   const seen = new Map();
-  const seenCodes = new Set();
+  const seenByCode = new Map();
   for (const l of selected) {
     for (const s of l.species || []) {
       const t = idx.bySci.get(binom(s.sci)) || idx.byCom.get(normCom(s.com)) || null;
       const key = t ? t.speciesCode : (binom(s.sci) || normCom(s.com));
       if (!key) continue;
-      if (t && t.speciesCode) seenCodes.add(t.speciesCode);
       let item = seen.get(key);
       if (!item) {
         item = {
@@ -1053,6 +1052,7 @@ function llMerged(selected, idx) {
           who: [l.name],
         };
         seen.set(key, item);
+        if (t && t.speciesCode) seenByCode.set(t.speciesCode, item);
       } else if (!item.who.includes(l.name)) {
         item.who.push(l.name);
       }
@@ -1071,7 +1071,7 @@ function llMerged(selected, idx) {
   }
   for (const arr of byFam.values()) arr.sort((a, b) => a.order - b.order || a.com.localeCompare(b.com));
   unmatched.sort((a, b) => a.com.localeCompare(b.com));
-  return { total: seen.size, seenCodes, byFam, unmatched };
+  return { total: seen.size, seenByCode, byFam, unmatched };
 }
 
 function renderLifelist() {
@@ -1116,8 +1116,12 @@ function renderLifelist() {
     html += `<div id="llSummary"></div>
       <div class="ll-bar">
         <input id="llSearch" type="search" placeholder="Find a bird or family…" value="${esc(ll.q)}" aria-label="Find a bird or family">
-        <label class="ll-miss-opt" title="Show missing species inside every family (and search them)"><input type="checkbox" id="llShowMissing" ${ll.showMissing ? "checked" : ""}> Missing</label>
         <button type="button" class="ghost small" id="llToggleAll">Expand all</button>
+      </div>
+      <div class="ll-filters">
+        <label class="ll-opt"><input type="checkbox" id="llShowSeen" ${ll.showSeen ? "checked" : ""}> Seen</label>
+        <label class="ll-opt"><input type="checkbox" id="llShowNotSeen" ${ll.showNotSeen ? "checked" : ""}> Not Seen</label>
+        <label class="toggle starred-toggle"><input type="checkbox" id="llStarred" ${ll.starredOnly ? "checked" : ""}> ★ Starred only</label>
       </div>
       <div id="llFams" class="ll-fams"></div>`;
     box.innerHTML = html;
@@ -1125,7 +1129,7 @@ function renderLifelist() {
   if (ck.all && party.length) renderLifelistBody(selected);
 }
 
-function llRowHTML(b, multi, missing = false) {
+function llRowHTML(b, multi, notSeen = false) {
   const direct = b.code && isDirectlyStarred(b);
   const byFam = b.code && !direct && isStarredByFamily(b);
   const on = direct || byFam;
@@ -1140,9 +1144,9 @@ function llRowHTML(b, multi, missing = false) {
   const link = b.code
     ? `<a href="https://ebird.org/species/${encodeURIComponent(b.code)}" target="_blank" rel="noopener">${esc(b.com)}</a>`
     : `<b>${esc(b.com)}</b>`;
-  return `<li class="${missing ? "ll-miss" : ""} ${on ? "starred" : ""}">
+  return `<li class="${notSeen ? "ll-not-seen" : ""} ${on ? "starred" : ""}">
     <div class="ll-sp-main">${starBtn}<div>${link}<div class="sci">${esc(b.sci)}</div></div></div>
-    ${!missing && multi ? `<span class="ll-owners">${esc(b.who.join(", "))}</span>` : ""}
+    ${!notSeen && multi ? `<span class="ll-owners">${esc(b.who.join(", "))}</span>` : ""}
   </li>`;
 }
 
@@ -1151,9 +1155,9 @@ function renderLifelistBody(selected) {
   const sumEl = $("#llSummary");
   if (!famsEl || !sumEl) return;
   const openKey = Array.from(ll.open).sort().join("|");
-  const missKey = (ll.showMissing ? "1" : "0") + ":" + Array.from(ll.showMissingFams).sort().join("|");
+  const filterKey = `${ll.showSeen ? 1 : 0}${ll.showNotSeen ? 1 : 0}${ll.starredOnly ? 1 : 0}`;
   const starsKey = JSON.stringify([state.trip.stars, state.trip.starFamilies]);
-  const bodyKey = selected.map((l) => l.id + ":" + l.count).join(",") + "|" + ll.q + "|" + openKey + "|" + missKey + "|" + starsKey;
+  const bodyKey = selected.map((l) => l.id + ":" + l.count).join(",") + "|" + ll.q + "|" + openKey + "|" + filterKey + "|" + starsKey;
   if (bodyKey === ll.bodyKey) return;
   ll.bodyKey = bodyKey;
   if (!selected.length) {
@@ -1172,69 +1176,67 @@ function renderLifelistBody(selected) {
     starSpN ? `${starSpN} species` : "",
   ].filter(Boolean).join(", ");
   sumEl.innerHTML = `<p class="big plain"><b>${merged.total}</b>species <span class="ll-fam-tot">in ${seenFams} of ${idx.families.length} families${starNote ? ` · <span class="ll-star-note">★ ${starNote} targeted</span>` : ""}</span></p>`;
+  if (!ll.showSeen && !ll.showNotSeen) {
+    famsEl.innerHTML = `<div class="empty">Tick <b>Seen</b> or <b>Not Seen</b> above to show species.</div>`;
+    const btn = $("#llToggleAll");
+    if (btn) btn.disabled = true;
+    return;
+  }
   const q = ll.q.toLowerCase();
-  const nonEmptyFams = [];
+  const directStars = new Set(state.trip.stars || []);
+  const expandableFams = [];
   let html = "";
   for (const f of idx.families) {
     const birds = merged.byFam.get(f.name) || [];
-    if (birds.length) nonEmptyFams.push(f.name);
+    const seenCount = birds.length;
     const famStar = isFamilyStarred(f.name);
-    const showMissForFam = ll.showMissing || ll.showMissingFams.has(f.name) || birds.length === 0;
-    let showSeen = birds;
-    let showMiss = null;
-    if (q) {
-      const famMatch = f.name.toLowerCase().includes(q);
-      showSeen = famMatch ? birds : birds.filter((b) => (b.com || "").toLowerCase().includes(q) || (b.sci || "").toLowerCase().includes(q));
-      if (showMissForFam) {
-        const allMiss = f.species.filter((t) => !merged.seenCodes.has(t.speciesCode));
-        showMiss = (famMatch ? allMiss : allMiss.filter((t) => (t.comName || "").toLowerCase().includes(q) || (t.sciName || "").toLowerCase().includes(q)))
-          .map((t) => ({ code: t.speciesCode, com: t.comName, sci: t.sciName }));
+    if (!ll.showNotSeen && seenCount === 0 && !(ll.starredOnly && famStar)) continue;
+    if (!ll.showSeen && seenCount === f.total && !(ll.starredOnly && famStar)) continue;
+    const famMatch = q ? f.name.toLowerCase().includes(q) : false;
+    let items = null;
+    let hasDirectStar = false;
+    if (ll.starredOnly || q || ll.open.has(f.name)) {
+      items = [];
+      for (const t of f.species) {
+        const seenItem = merged.seenByCode.get(t.speciesCode);
+        const isSeen = !!seenItem;
+        if (isSeen && !ll.showSeen) continue;
+        if (!isSeen && !ll.showNotSeen) continue;
+        const isDirect = directStars.has(t.speciesCode);
+        if (ll.starredOnly && !isDirect && !famStar) continue;
+        if (q && !famMatch && !(t.comName || "").toLowerCase().includes(q) && !(t.sciName || "").toLowerCase().includes(q)) continue;
+        if (isDirect) hasDirectStar = true;
+        items.push({
+          code: t.speciesCode,
+          com: t.comName,
+          sci: t.sciName,
+          who: seenItem ? seenItem.who : [],
+          notSeen: !isSeen,
+        });
       }
-      if (!famMatch && !showSeen.length && !(showMiss && showMiss.length)) continue;
+      if (ll.starredOnly && !famStar && !items.length) continue;
+      if (q && !famMatch && !items.length) continue;
     }
-    const open = q ? (showSeen.length > 0 || (showMiss && showMiss.length > 0)) : ll.open.has(f.name);
-    let inner = "";
-    if (open) {
-      if (showSeen.length) {
-        inner += `<ul class="ll-list">${showSeen.map((b) => llRowHTML(b, multi, false)).join("")}</ul>`;
-      }
-      const missTotal = f.total - birds.length;
-      if (missTotal > 0) {
-        const missList = showMiss !== null
-          ? showMiss
-          : (showMissForFam
-            ? f.species.filter((t) => !merged.seenCodes.has(t.speciesCode)).map((t) => ({ code: t.speciesCode, com: t.comName, sci: t.sciName }))
-            : null);
-        if (birds.length > 0) {
-          if (ll.showMissing) {
-            if (missList && missList.length) {
-              inner += `<div class="ll-miss-head">Missing (${missList.length}${q && missList.length !== missTotal ? ` of ${missTotal}` : ""})</div>`;
-            }
-          } else {
-            const missOn = ll.showMissingFams.has(f.name);
-            inner += `<div class="ll-miss-bar"><button type="button" class="link-btn" data-ll-miss="${esc(f.name)}" aria-expanded="${missOn}">${missOn ? "▾ Hide" : "▸ Show"} ${missTotal} missing species</button></div>`;
-          }
-        }
-        if (missList && missList.length) {
-          inner += `<ul class="ll-list ll-miss-list">${missList.map((b) => llRowHTML(b, false, true)).join("")}</ul>`;
-        }
-      }
-    }
-    html += `<details class="ll-fam ${birds.length ? "" : "zero"} ${famStar ? "starred" : ""}" data-ll-fam="${esc(f.name)}" ${open ? "open" : ""}>
+    if (seenCount > 0 || (ll.starredOnly && hasDirectStar)) expandableFams.push(f.name);
+    const open = (q && items && items.length > 0) || (ll.starredOnly && hasDirectStar) || ll.open.has(f.name);
+    const inner = open && items && items.length
+      ? `<ul class="ll-list">${items.map((b) => llRowHTML(b, multi, b.notSeen)).join("")}</ul>`
+      : "";
+    html += `<details class="ll-fam ${seenCount ? "" : "zero"} ${famStar ? "starred" : ""}" data-ll-fam="${esc(f.name)}" ${open ? "open" : ""}>
       <summary class="ll-fam-h">
         <span class="ll-fam-name">${esc(f.name)}</span>
         <span class="ll-fam-right">
-          <span class="ll-fam-cnt">${birds.length} / ${f.total}</span>
+          <span class="ll-fam-cnt">${seenCount} / ${f.total}</span>
           <button type="button" class="star-btn ${famStar ? "on" : ""}" data-star-fam="${esc(f.name)}" title="${famStar ? "Remove family from targets" : "Star family to prioritize as targets"}" aria-pressed="${famStar}">${famStar ? "★" : "☆"}</button>
         </span>
       </summary>
       ${inner}
     </details>`;
   }
-  if (merged.unmatched.length) {
+  if (merged.unmatched.length && ll.showSeen && !ll.starredOnly) {
     const show = q ? merged.unmatched.filter((b) => "other unmatched".includes(q) || (b.com || "").toLowerCase().includes(q) || (b.sci || "").toLowerCase().includes(q)) : merged.unmatched;
     if (show.length) {
-      nonEmptyFams.push("__unmatched__");
+      expandableFams.push("__unmatched__");
       const open = q ? true : ll.open.has("__unmatched__");
       html += `<details class="ll-fam" data-ll-fam="__unmatched__" ${open ? "open" : ""}>
         <summary class="ll-fam-h"><span class="ll-fam-name">Other / Unmatched</span><span class="ll-fam-cnt">${merged.unmatched.length}</span></summary>
@@ -1242,13 +1244,13 @@ function renderLifelistBody(selected) {
       </details>`;
     }
   }
-  famsEl.innerHTML = html || `<div class="empty">No birds or families match “${esc(ll.q)}”.</div>`;
+  famsEl.innerHTML = html || `<div class="empty">${ll.starredOnly ? "No starred species or families yet. Click ☆ next to any family or bird to star it." : `No birds or families match “${esc(ll.q)}”.`}</div>`;
   const btn = $("#llToggleAll");
   if (btn) {
-    const allOpen = nonEmptyFams.length > 0 && nonEmptyFams.every((n) => ll.open.has(n));
+    const allOpen = expandableFams.length > 0 && expandableFams.every((n) => ll.open.has(n));
     btn.textContent = allOpen ? "Collapse all" : "Expand all";
     btn.dataset.allOpen = allOpen ? "1" : "0";
-    btn.disabled = !nonEmptyFams.length || !!q;
+    btn.disabled = !expandableFams.length || !!q;
   }
 }
 
@@ -1258,8 +1260,14 @@ $("#lifelist").addEventListener("change", (e) => {
     const checked = $$("[data-ll-who]", $("#lifelist")).filter((c) => c.checked).map((c) => c.dataset.llWho);
     ll.selected = checked.length === party.length ? null : new Set(checked);
     render();
-  } else if (e.target.id === "llShowMissing") {
-    ll.showMissing = e.target.checked;
+  } else if (e.target.id === "llShowSeen") {
+    ll.showSeen = e.target.checked;
+    renderLifelistBody(llSelectedLists());
+  } else if (e.target.id === "llShowNotSeen") {
+    ll.showNotSeen = e.target.checked;
+    renderLifelistBody(llSelectedLists());
+  } else if (e.target.id === "llStarred") {
+    ll.starredOnly = e.target.checked;
     renderLifelistBody(llSelectedLists());
   }
 });
@@ -1275,15 +1283,6 @@ $("#lifelist").addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
     toggleStarFamily(starFam.dataset.starFam);
-    return;
-  }
-  const missBtn = e.target.closest("[data-ll-miss]");
-  if (missBtn) {
-    e.preventDefault();
-    const fam = missBtn.dataset.llMiss;
-    if (ll.showMissingFams.has(fam)) ll.showMissingFams.delete(fam);
-    else ll.showMissingFams.add(fam);
-    renderLifelistBody(llSelectedLists());
     return;
   }
   if (e.target.closest("[data-ll-tax-retry]")) {
