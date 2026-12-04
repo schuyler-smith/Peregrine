@@ -1141,8 +1141,9 @@ function llRowHTML(b, multi, notSeen = false) {
   const starBtn = b.code
     ? `<button type="button" class="star-btn ${on ? "on" : ""} ${byFam ? "via-fam" : ""}" data-star="${esc(b.code)}" title="${esc(starTip)}" aria-pressed="${on}">${on ? "★" : "☆"}</button>`
     : "";
-  const link = b.code
-    ? `<a href="https://ebird.org/species/${encodeURIComponent(b.code)}" target="_blank" rel="noopener">${esc(b.com)}</a>`
+  const linkCode = b.linkCode || b.code;
+  const link = linkCode
+    ? `<a href="https://ebird.org/species/${encodeURIComponent(linkCode)}" target="_blank" rel="noopener">${esc(b.com)}</a>`
     : `<b>${esc(b.com)}</b>`;
   return `<li class="${notSeen ? "ll-not-seen" : ""} ${on ? "starred" : ""}">
     <div class="ll-sp-main">${starBtn}<div>${link}<div class="sci">${esc(b.sci)}</div></div></div>
@@ -1184,6 +1185,22 @@ function renderLifelistBody(selected) {
   }
   const q = ll.q.toLowerCase();
   const directStars = new Set(state.trip.stars || []);
+  const matchedStarCodes = new Set();
+  const tripSpByCode = new Map();
+  if (ll.starredOnly && directStars.size) {
+    for (const sp of ckSpecies()) tripSpByCode.set(sp.code, sp);
+  }
+  // Also map any starred code from an older taxonomy version to its current taxonomy entry.
+  const aliasStarCode = new Map(); // current speciesCode -> original starred code
+  if (directStars.size) {
+    for (const code of directStars) {
+      if (idx.byCode.has(code)) continue;
+      const sp = tripSpByCode.get(code) || ckSpecies().find((s) => s.code === code);
+      if (!sp) continue;
+      const t = idx.bySci.get(binom(sp.sci)) || idx.byCom.get(normCom(sp.com));
+      if (t && t.speciesCode) aliasStarCode.set(t.speciesCode, code);
+    }
+  }
   const expandableFams = [];
   let html = "";
   for (const f of idx.families) {
@@ -1198,16 +1215,19 @@ function renderLifelistBody(selected) {
     if (ll.starredOnly || q || ll.open.has(f.name)) {
       items = [];
       for (const t of f.species) {
+        const origStar = directStars.has(t.speciesCode) ? t.speciesCode : (aliasStarCode.get(t.speciesCode) || "");
+        const isDirect = !!origStar;
+        if (isDirect) matchedStarCodes.add(origStar);
         const seenItem = merged.seenByCode.get(t.speciesCode);
         const isSeen = !!seenItem;
         if (isSeen && !ll.showSeen) continue;
         if (!isSeen && !ll.showNotSeen) continue;
-        const isDirect = directStars.has(t.speciesCode);
         if (ll.starredOnly && !isDirect && !famStar) continue;
         if (q && !famMatch && !(t.comName || "").toLowerCase().includes(q) && !(t.sciName || "").toLowerCase().includes(q)) continue;
         if (isDirect) hasDirectStar = true;
         items.push({
-          code: t.speciesCode,
+          code: origStar || t.speciesCode,
+          linkCode: t.speciesCode,
           com: t.comName,
           sci: t.sciName,
           who: seenItem ? seenItem.who : [],
@@ -1232,6 +1252,23 @@ function renderLifelistBody(selected) {
       </summary>
       ${inner}
     </details>`;
+  }
+  if (ll.starredOnly && directStars.size > matchedStarCodes.size) {
+    const leftover = [];
+    for (const code of directStars) {
+      if (matchedStarCodes.has(code) || idx.byCode.has(code)) continue;
+      const sp = tripSpByCode.get(code);
+      const com = sp ? sp.com : code;
+      const sci = sp ? sp.sci : "";
+      if (q && !com.toLowerCase().includes(q) && !sci.toLowerCase().includes(q)) continue;
+      leftover.push({ code, com, sci, who: [], notSeen: false });
+    }
+    if (leftover.length) {
+      html += `<details class="ll-fam" data-ll-fam="__starred_other__" open>
+        <summary class="ll-fam-h"><span class="ll-fam-name">Other starred species</span><span class="ll-fam-cnt">${leftover.length}</span></summary>
+        <ul class="ll-list">${leftover.map((b) => llRowHTML(b, false, false)).join("")}</ul>
+      </details>`;
+    }
   }
   if (merged.unmatched.length && ll.showSeen && !ll.starredOnly) {
     const show = q ? merged.unmatched.filter((b) => "other unmatched".includes(q) || (b.com || "").toLowerCase().includes(q) || (b.sci || "").toLowerCase().includes(q)) : merged.unmatched;
