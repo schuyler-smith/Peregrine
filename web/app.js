@@ -1000,7 +1000,7 @@ document.addEventListener("click", (e) => {
 });
 
 // ------------------------------------------------------------------ lifelist tab
-const ll = { selected: null, q: "", showSeen: true, showNotSeen: true, starredOnly: false, open: new Set(), shellKey: "", bodyKey: "" };
+const ll = { selected: null, q: "", showSeen: true, showNotSeen: false, starredOnly: false, open: new Set(), shellKey: "", bodyKey: "" };
 let llTaxCache = null;
 
 function llTaxIndex() {
@@ -1207,8 +1207,7 @@ function renderLifelistBody(selected) {
     const birds = merged.byFam.get(f.name) || [];
     const seenCount = birds.length;
     const famStar = isFamilyStarred(f.name);
-    if (!ll.showNotSeen && seenCount === 0 && !(ll.starredOnly && famStar)) continue;
-    if (!ll.showSeen && seenCount === f.total && !(ll.starredOnly && famStar)) continue;
+    if (!ll.showSeen && seenCount === f.total && !ll.starredOnly) continue;
     const famMatch = q ? f.name.toLowerCase().includes(q) : false;
     let items = null;
     let hasDirectStar = false;
@@ -1220,9 +1219,16 @@ function renderLifelistBody(selected) {
         if (isDirect) matchedStarCodes.add(origStar);
         const seenItem = merged.seenByCode.get(t.speciesCode);
         const isSeen = !!seenItem;
-        if (isSeen && !ll.showSeen) continue;
-        if (!isSeen && !ll.showNotSeen) continue;
-        if (ll.starredOnly && !isDirect && !famStar) continue;
+        if (ll.starredOnly) {
+          if (!isDirect && !famStar) continue;
+          if (!isDirect) {
+            if (isSeen && !ll.showSeen) continue;
+            if (!isSeen && !ll.showNotSeen) continue;
+          }
+        } else {
+          if (isSeen && !ll.showSeen) continue;
+          if (!isSeen && !ll.showNotSeen) continue;
+        }
         if (q && !famMatch && !(t.comName || "").toLowerCase().includes(q) && !(t.sciName || "").toLowerCase().includes(q)) continue;
         if (isDirect) hasDirectStar = true;
         items.push({
