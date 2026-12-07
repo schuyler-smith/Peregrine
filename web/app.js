@@ -1873,6 +1873,13 @@ window.addEventListener("beforeunload", () => persistLocal());
   try { setLists(await api("/api/lifelists")); } catch (e) { /* none */ }
   let settings = { hasKey: false };
   try { settings = await api("/api/settings"); } catch (e) { toast(e.message); }
+  if (settings.version) {
+    const v = "v" + settings.version;
+    const bv = $("#appVer");
+    if (bv) { bv.textContent = v; bv.hidden = false; }
+    const sv = $("#settingsVer");
+    if (sv) sv.textContent = "Peregrine " + v;
+  }
   state.mock = !!settings.mock;
   $("#mockBanner").hidden = !state.mock;
   if (restored && restored.trip) loadTrip(restored.trip, { clean: !restored.dirty });

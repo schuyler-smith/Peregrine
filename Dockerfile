@@ -2,7 +2,7 @@
 FROM python:3.12-slim
 
 WORKDIR /app
-COPY server.py mock_ebird.py ./
+COPY server.py mock_ebird.py VERSION ./
 COPY web ./web
 
 # Run as a normal user, keep trips/life list/key (data) and eBird answers (cache) in volumes.

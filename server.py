@@ -39,13 +39,19 @@ SETTINGS_FILE = os.path.join(DATA, "settings.json")
 LIFELIST_FILE = os.path.join(DATA, "lifelist.json")   # older single list (moved into LISTS)
 LISTS = os.path.join(DATA, "lifelists")
 
+try:
+    with open(os.path.join(ROOT, "VERSION"), "r", encoding="utf-8") as _vf:
+        VERSION = _vf.read().strip() or "0.0.0"
+except OSError:
+    VERSION = "0.0.0"
+
 EBIRD = "https://api.ebird.org/v2/"
 NOMINATIM = "https://nominatim.openstreetmap.org/"
 OSRM = "https://router.project-osrm.org/"
 WIKIDATA_SPARQL = "https://query.wikidata.org/sparql"
 WORLD_GEO_URL = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_admin_0_countries.geojson"
 GEOBOUNDARIES = "https://www.geoboundaries.org/api/current/gbOpen/"
-USER_AGENT = "Peregrine-BirdTripPlanner/1.0 (personal, locally hosted)"
+USER_AGENT = "Peregrine-BirdTripPlanner/%s (personal, locally hosted)" % VERSION
 
 def env(name, default=""):
     """Settings come from PEREGRINE_<name> (older BIRDTRIP_<name> still works)."""
@@ -887,7 +893,8 @@ class Handler(SimpleHTTPRequestHandler):
                 k = get_key()
                 return self.send_json({"hasKey": bool(k) or MOCK,
                                        "keyHint": (k[:3] + "…") if k else "",
-                                       "mock": MOCK})
+                                       "mock": MOCK,
+                                       "version": VERSION})
             if path == "/api/lifelists":
                 return self.send_json(all_lifelists())
             if path == "/api/boundaries/world":
@@ -1065,7 +1072,7 @@ def main():
         print("Couldn't find a free port. Is the planner already running?")
         sys.exit(1)
     url = "http://localhost:%d/" % port
-    print("Peregrine is running at %s" % url)
+    print("Peregrine v%s is running at %s" % (VERSION, url))
     if not LOCAL_ONLY:
         print("  Listening on %s:%d - %s, %s." % (
             HOST, port,

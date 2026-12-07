@@ -13,6 +13,7 @@
   <div class="brand">
     <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 20c4 0 7-2 9-6 2-4 5-7 10-7 2 0 4 1 5 3l-3 1c0 6-5 12-13 12-3 0-6-1-8-3z" fill="currentColor"/><circle cx="23.5" cy="10" r="1.2" fill="#f6f3ea"/></svg>
     <span>Peregrine</span>
+    <span id="appVer" class="ver" hidden></span>
   </div>
   <input id="tripName" class="trip-name" placeholder="Untitled trip" aria-label="Trip name">
   <span id="dirty" class="dirty"></span>
@@ -179,7 +180,7 @@
   </div>
   <p id="lifeMsg" class="msg"></p>
 
-  <div class="dlg-actions"><button class="primary" data-close>Done</button></div>
+  <div class="dlg-actions dlg-foot"><span id="settingsVer" class="fine" style="margin:0"></span><button class="primary" data-close>Done</button></div>
 </dialog>
 
 <dialog id="importDlg" class="dlg">
