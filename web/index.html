@@ -27,13 +27,13 @@
 
 <main class="layout">
   <div class="mainpane">
-    <div class="seg view-switch view-float" role="group" aria-label="Show the map or the trip checklist">
-      <button type="button" data-view="map" class="on">Map</button><button type="button" data-view="checklist">Checklist</button>
+    <div class="seg view-switch view-float" role="group" aria-label="Show the map, trip checklist, or lifer heatmap">
+      <button type="button" data-view="map" class="on">Map</button><button type="button" data-view="checklist">Checklist</button><button type="button" data-view="heatmap">Heatmap</button>
     </div>
     <div id="map"></div>
     <section id="checklist" class="checklist" hidden>
       <div class="ck-bar">
-        <span class="seg view-switch" role="group" aria-label="Show the map or the trip checklist"><button type="button" data-view="map">Map</button><button type="button" data-view="checklist" class="on">Checklist</button></span>
+        <span class="seg view-switch" role="group" aria-label="Show the map, trip checklist, or lifer heatmap"><button type="button" data-view="map">Map</button><button type="button" data-view="checklist" class="on">Checklist</button><button type="button" data-view="heatmap">Heatmap</button></span>
         <span id="ckTotal" class="ck-total"></span>
         <input id="ckQ" type="search" placeholder="Find a bird" aria-label="Find a bird in the checklist">
         <select id="ckShow" aria-label="Which birds to show">
@@ -53,6 +53,29 @@
         <div><b class="st-E">E</b> endemic → <b class="st-N">N</b> native → <b class="st-I">I</b> introduced → <b class="st-V">V</b> vagrant → <b class="st-P">P</b> pelagic.</div>
       </div>
       <div id="ckWrap" class="ck-wrap"></div>
+    </section>
+    <section id="heatmap" class="heatmap" hidden>
+      <div class="hm-bar">
+        <span class="seg view-switch" role="group" aria-label="Show the map, trip checklist, or lifer heatmap"><button type="button" data-view="map">Map</button><button type="button" data-view="checklist">Checklist</button><button type="button" data-view="heatmap" class="on">Heatmap</button></span>
+        <button type="button" id="hmBack" class="ghost small" hidden>← World</button>
+        <span id="hmTitle" class="hm-title">World</span>
+        <button type="button" id="hmLoad" class="primary small" hidden>Load heatmap</button>
+        <button type="button" id="hmStop" class="ghost small" hidden>Pause</button>
+        <span id="hmStatus" class="hm-status"></span>
+        <div class="hm-controls">
+          <select id="hmMode" title="How to shade each region" aria-label="Heatmap shading metric">
+            <option value="count">Lifer count</option>
+            <option value="pct">% of species</option>
+          </select>
+          <label class="toggle starred-toggle" title="Count only starred species and starred families"><input type="checkbox" id="hmStarred"> ★ Starred only</label>
+        </div>
+      </div>
+      <div id="hmProgress" class="hm-progress" hidden><i></i></div>
+      <div class="hm-body">
+        <div id="hmMap" class="hm-map"></div>
+        <div id="hmLegend" class="hm-legend" hidden></div>
+        <div id="hmTop" class="hm-top" hidden></div>
+      </div>
     </section>
   </div>
 

@@ -1000,7 +1000,7 @@ document.addEventListener("click", (e) => {
 });
 
 // ------------------------------------------------------------------ lifelist tab
-const ll = { selected: null, q: "", showSeen: true, showNotSeen: false, starredOnly: false, open: new Set(), shellKey: "", bodyKey: "" };
+const ll = { selected: null, q: "", showSeen: true, showNotSeen: false, famNotSeen: new Set(), starredOnly: false, open: new Set(), shellKey: "", bodyKey: "" };
 let llTaxCache = null;
 
 function llTaxIndex() {
@@ -1156,7 +1156,8 @@ function renderLifelistBody(selected) {
   const sumEl = $("#llSummary");
   if (!famsEl || !sumEl) return;
   const openKey = Array.from(ll.open).sort().join("|");
-  const filterKey = `${ll.showSeen ? 1 : 0}${ll.showNotSeen ? 1 : 0}${ll.starredOnly ? 1 : 0}`;
+  const famNotSeenKey = Array.from(ll.famNotSeen).sort().join("|");
+  const filterKey = `${ll.showSeen ? 1 : 0}${ll.showNotSeen ? 1 : 0}${ll.starredOnly ? 1 : 0}:${famNotSeenKey}`;
   const starsKey = JSON.stringify([state.trip.stars, state.trip.starFamilies]);
   const bodyKey = selected.map((l) => l.id + ":" + l.count).join(",") + "|" + ll.q + "|" + openKey + "|" + filterKey + "|" + starsKey;
   if (bodyKey === ll.bodyKey) return;
@@ -1207,6 +1208,8 @@ function renderLifelistBody(selected) {
     const birds = merged.byFam.get(f.name) || [];
     const seenCount = birds.length;
     const famStar = isFamilyStarred(f.name);
+    const showFamNotSeen = ll.showNotSeen || ll.famNotSeen.has(f.name);
+    if (!ll.showSeen && !showFamNotSeen && !ll.starredOnly) continue;
     if (!ll.showSeen && seenCount === f.total && !ll.starredOnly) continue;
     const famMatch = q ? f.name.toLowerCase().includes(q) : false;
     let items = null;
@@ -1223,11 +1226,11 @@ function renderLifelistBody(selected) {
           if (!isDirect && !famStar) continue;
           if (!isDirect) {
             if (isSeen && !ll.showSeen) continue;
-            if (!isSeen && !ll.showNotSeen) continue;
+            if (!isSeen && !showFamNotSeen) continue;
           }
         } else {
           if (isSeen && !ll.showSeen) continue;
-          if (!isSeen && !ll.showNotSeen) continue;
+          if (!isSeen && !showFamNotSeen) continue;
         }
         if (q && !famMatch && !(t.comName || "").toLowerCase().includes(q) && !(t.sciName || "").toLowerCase().includes(q)) continue;
         if (isDirect) hasDirectStar = true;
@@ -1245,9 +1248,16 @@ function renderLifelistBody(selected) {
     }
     if (seenCount > 0 || (ll.starredOnly && hasDirectStar)) expandableFams.push(f.name);
     const open = (q && items && items.length > 0) || (ll.starredOnly && hasDirectStar) || ll.open.has(f.name);
-    const inner = open && items && items.length
-      ? `<ul class="ll-list">${items.map((b) => llRowHTML(b, multi, b.notSeen)).join("")}</ul>`
-      : "";
+    let inner = "";
+    if (open) {
+      const notSeenCount = f.total - seenCount;
+      if (!ll.showNotSeen && !ll.starredOnly && notSeenCount > 0) {
+        inner += `<div class="ll-fam-bar"><label class="ll-opt"><input type="checkbox" data-ll-fam-notseen="${esc(f.name)}" ${ll.famNotSeen.has(f.name) ? "checked" : ""}> Not Seen (${notSeenCount})</label></div>`;
+      }
+      if (items && items.length) {
+        inner += `<ul class="ll-list">${items.map((b) => llRowHTML(b, multi, b.notSeen)).join("")}</ul>`;
+      }
+    }
     html += `<details class="ll-fam ${seenCount ? "" : "zero"} ${famStar ? "starred" : ""}" data-ll-fam="${esc(f.name)}" ${open ? "open" : ""}>
       <summary class="ll-fam-h">
         <span class="ll-fam-name">${esc(f.name)}</span>
@@ -1308,6 +1318,10 @@ $("#lifelist").addEventListener("change", (e) => {
     renderLifelistBody(llSelectedLists());
   } else if (e.target.id === "llShowNotSeen") {
     ll.showNotSeen = e.target.checked;
+    renderLifelistBody(llSelectedLists());
+  } else if (e.target.matches("[data-ll-fam-notseen]")) {
+    const fam = e.target.dataset.llFamNotseen;
+    if (e.target.checked) ll.famNotSeen.add(fam); else ll.famNotSeen.delete(fam);
     renderLifelistBody(llSelectedLists());
   } else if (e.target.id === "llStarred") {
     ll.starredOnly = e.target.checked;
@@ -1383,6 +1397,7 @@ function render() {
     renderParty();
     if (state.tab === "lifelist") renderLifelist();
     if (prefs.view === "checklist") renderChecklist();
+    if (prefs.view === "heatmap") renderHeatmap();
   });
 }
 
@@ -2642,7 +2657,7 @@ async function loadAllTaxonomy() {
   ck.allLoading = false;
   showAddResults();
   if (state.trip.starFamilies && state.trip.starFamilies.length) hsVersion++;
-  if (state.tab === "lifelist" || (state.trip.starFamilies && state.trip.starFamilies.length)) render();
+  if (state.tab === "lifelist" || prefs.view === "heatmap" || (state.trip.starFamilies && state.trip.starFamilies.length)) render();
 }
 function showAddResults() {
   const ul = $("#ckAddRes");
@@ -2692,14 +2707,657 @@ $("#ckCsv").addEventListener("click", () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
 
-/* Map / Checklist switch for the big pane. */
+// ------------------------------------------------------------------ lifer heatmap
+/* World (countries) -> click a country -> States/Provinces (subnational1).
+   Uses eBird's product/spplist/{regionCode} (cached 30 days on disk) + lightweight
+   Natural Earth / geoBoundaries polygons (cached 90 days on disk). Once cached,
+   switching party members or toggling ★ Starred only recalculates instantly. */
+const HM_RAMP = ["#f6ebc3", "#f2d084", "#eeab4d", "#e57f2d", "#d44d23", "#b2281e", "#7d1219"];
+const hm = {
+  map: null,
+  polyLayer: null,
+  markerLayer: null,
+  worldGeo: null,
+  worldRegions: null,        // [{code, name}] from eBird
+  countryMeta: new Map(),    // countryCode -> {code, iso3, name}
+  adm1Geo: new Map(),        // iso3 -> GeoJSON
+  adm1Regions: new Map(),    // countryCode -> [{code, name}]
+  spplists: new Map(),       // regionCode -> string[]
+  centers: new Map(),        // regionCode -> [lat, lng] (fallback for unmatched polygons)
+  featureLayers: new Map(),  // regionCode -> Leaflet layer
+  level: "world",            // "world" | "country"
+  country: null,             // {code, iso3, name}
+  mode: "count",             // "count" | "pct"
+  starredOnly: false,
+  topOpen: true,
+  loading: false,
+  runId: 0,
+  done: 0,
+  total: 0,
+  error: "",
+  version: 0,
+  renderKey: "",
+  seenMemoKey: "",
+  seenMemo: null,
+};
+
+function ensureHmMap() {
+  if (hm.map) return;
+  hm.map = L.map("hmMap", { zoomControl: true, worldCopyJump: true, minZoom: 2, maxZoom: 12 }).setView([20, 10], 2);
+  L.tileLayer(ESRI + "Canvas/World_Light_Gray_Base/MapServer/tile/{z}/{y}/{x}", {
+    maxZoom: 16,
+    attribution: "Tiles &copy; Esri" + EBIRD_CREDIT + ' · boundaries <a href="https://www.naturalearthdata.com" target="_blank" rel="noopener">Natural Earth</a> / <a href="https://www.geoboundaries.org" target="_blank" rel="noopener">geoBoundaries</a>',
+  }).addTo(hm.map);
+  L.tileLayer(ESRI + "Canvas/World_Light_Gray_Reference/MapServer/tile/{z}/{y}/{x}", { maxZoom: 16, opacity: 0.75, pane: "overlayPane" }).addTo(hm.map);
+  hm.polyLayer = L.layerGroup().addTo(hm.map);
+  hm.markerLayer = L.layerGroup().addTo(hm.map);
+}
+
+function hmPartySeenSets() {
+  const idx = llTaxIndex();
+  if (!idx) return null;
+  const key = lifeKey() + "|" + (ck.all ? ck.all.length : 0);
+  if (key === hm.seenMemoKey && hm.seenMemo) return hm.seenMemo;
+  const party = partyLists();
+  const perList = party.map((l) => {
+    const codes = new Set();
+    for (const s of l.species || []) {
+      const t = idx.bySci.get(binom(s.sci)) || idx.byCom.get(normCom(s.com));
+      if (t && t.speciesCode) codes.add(t.speciesCode);
+    }
+    return { id: l.id, name: l.name, codes };
+  });
+  const pl = priorityList();
+  const prio = pl ? perList.find((x) => x.id === pl.id) || null : null;
+  hm.seenMemoKey = key;
+  hm.seenMemo = { party: perList, prio };
+  return hm.seenMemo;
+}
+
+function hmStats(regionCode) {
+  const raw = hm.spplists.get(regionCode);
+  if (!raw) return null;
+  const idx = llTaxIndex();
+  if (!idx) return null;
+  const seenInfo = hmPartySeenSets();
+  const directStars = hm.starredOnly ? new Set(state.trip.stars || []) : null;
+  const starFams = hm.starredOnly ? new Set(state.trip.starFamilies || []) : null;
+  const party = seenInfo ? seenInfo.party : [];
+  const prio = seenInfo ? seenInfo.prio : null;
+  let total = 0;
+  let lifers = 0;
+  const perPerson = party.length > 1 ? party.map((p) => ({ name: p.name, n: 0 })) : null;
+  for (const code of raw) {
+    const t = idx.byCode.get(code);
+    if (!t) continue;
+    if (hm.starredOnly && !directStars.has(code) && !starFams.has(t.familyComName || "")) continue;
+    total++;
+    if (!party.length) {
+      lifers++;
+    } else if (prio) {
+      if (!prio.codes.has(code)) lifers++;
+      if (perPerson) {
+        for (let i = 0; i < party.length; i++) if (!party[i].codes.has(code)) perPerson[i].n++;
+      }
+    } else {
+      let any = false;
+      for (let i = 0; i < party.length; i++) {
+        if (!party[i].codes.has(code)) {
+          any = true;
+          if (perPerson) perPerson[i].n++;
+        }
+      }
+      if (any) lifers++;
+    }
+  }
+  return { total, lifers, pct: total ? lifers / total : 0, perPerson };
+}
+
+function hmColor(val, max) {
+  if (val == null) return "#e6e2d6";
+  if (val <= 0 || max <= 0) return "#f3efe3";
+  const ratio = hm.mode === "pct" ? Math.min(1, val / max) : Math.pow(Math.min(1, val / max), 0.7);
+  const i = Math.min(HM_RAMP.length - 1, Math.floor(ratio * HM_RAMP.length));
+  return HM_RAMP[i];
+}
+
+function hmNormAdmin(s, stripWords = false) {
+  let out = String(s || "").normalize("NFKD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    .replace(/['’`]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
+  if (stripWords) {
+    out = out.replace(/\b(state of|province of|department of|region of|republic of|autonomous|community of|comunidad de|comunidad|estado de|estado|departamento de|departamento|provincia de|provincia|region|province|state|department|prefecture|oblast|krai|governorate|district|county|parish|municipality|canton|voivodeship|voivodship|territory|federal|capital|metropolitan|city|division|commune|island|islands|special|administrative)\b/g, " ")
+      .replace(/\s+/g, " ").trim();
+  }
+  return out;
+}
+
+function hmMatchAdm1(features, regions, countryCode) {
+  const byCode = new Map(regions.map((r) => [r.code.toUpperCase(), r]));
+  const byExact = new Map();
+  const byLoose = new Map();
+  for (const r of regions) {
+    const e = hmNormAdmin(r.name, false);
+    if (e && !byExact.has(e)) byExact.set(e, r);
+    const l = hmNormAdmin(r.name, true);
+    if (l && !byLoose.has(l)) byLoose.set(l, r);
+  }
+  const matched = new Map(); // feature index -> region
+  const used = new Set();
+  // Pass 1: exact ISO 3166-2 match
+  features.forEach((f, i) => {
+    const iso = (f.properties?.iso || "").toUpperCase().replace(/_/g, "-");
+    const hit = byCode.get(iso) || (iso && !iso.includes("-") ? byCode.get(countryCode + "-" + iso) : null);
+    if (hit) { matched.set(i, hit); used.add(hit.code); }
+  });
+  // Pass 2: exact normalized name
+  features.forEach((f, i) => {
+    if (matched.has(i)) return;
+    const hit = byExact.get(hmNormAdmin(f.properties?.name, false));
+    if (hit && !used.has(hit.code)) { matched.set(i, hit); used.add(hit.code); }
+  });
+  // Pass 3: stripped admin words / substring fallback
+  features.forEach((f, i) => {
+    if (matched.has(i)) return;
+    const loose = hmNormAdmin(f.properties?.name, true);
+    let hit = byLoose.get(loose);
+    if (!hit && loose.length >= 4) {
+      hit = regions.find((r) => !used.has(r.code) && (hmNormAdmin(r.name, true).includes(loose) || loose.includes(hmNormAdmin(r.name, true))));
+    }
+    if (hit && !used.has(hit.code)) { matched.set(i, hit); used.add(hit.code); }
+  });
+  const unmatched = regions.filter((r) => !used.has(r.code));
+  return { matched, unmatched };
+}
+
+function hmSafeBounds(geoOrLayer) {
+  const b = geoOrLayer.getBounds ? geoOrLayer.getBounds() : L.geoJSON(geoOrLayer).getBounds();
+  if (!b || !b.isValid()) return null;
+  if (b.getEast() - b.getWest() <= 200) return b;
+  // Antimeridian-spanning country (e.g. US, Russia, NZ, Fiji): zoom to largest polygon ring.
+  const gj = geoOrLayer.toGeoJSON ? geoOrLayer.toGeoJSON() : geoOrLayer;
+  const feats = gj.type === "FeatureCollection" ? gj.features : [gj];
+  let bestB = null, bestScore = -1;
+  for (const f of feats) {
+    const g = f.geometry;
+    if (!g) continue;
+    const polys = g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : [];
+    for (const poly of polys) {
+      const ring = poly[0] || [];
+      if (!ring.length) continue;
+      let minLng = Infinity, maxLng = -Infinity, minLat = Infinity, maxLat = -Infinity;
+      for (const [lng, lat] of ring) {
+        if (lng < minLng) minLng = lng;
+        if (lng > maxLng) maxLng = lng;
+        if (lat < minLat) minLat = lat;
+        if (lat > maxLat) maxLat = lat;
+      }
+      if (maxLng - minLng > 180) continue;
+      const area = (maxLng - minLng) * (maxLat - minLat);
+      if (area > bestScore) { bestScore = area; bestB = L.latLngBounds([minLat, minLng], [maxLat, maxLng]); }
+    }
+  }
+  return bestB || b;
+}
+
+async function hmHydrateCache(codes) {
+  const need = codes.filter((c) => !hm.spplists.has(c));
+  if (!need.length) return;
+  try {
+    const res = await api("/api/cached-spplists", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ codes: need }),
+    });
+    for (const [c, list] of Object.entries(res || {})) {
+      if (Array.isArray(list)) hm.spplists.set(c, list);
+    }
+    hm.version++;
+  } catch (e) { /* ignore cache hydration errors */ }
+}
+
+async function hmFetchRegions(codes) {
+  const todo = codes.filter((c) => !hm.spplists.has(c));
+  if (!todo.length) { hm.loading = false; hm.version++; renderHeatmap(); return; }
+  const myRun = ++hm.runId;
+  hm.loading = true;
+  hm.error = "";
+  hm.done = 0;
+  hm.total = todo.length;
+  hm.version++;
+  renderHeatmap();
+  let lastPaint = 0;
+  for (const code of todo) {
+    if (hm.runId !== myRun) return;
+    try {
+      const list = await limiter(() => api(`/api/ebird/product/spplist/${encodeURIComponent(code)}`));
+      if (hm.runId !== myRun) return;
+      hm.spplists.set(code, Array.isArray(list) ? list : []);
+    } catch (e) {
+      if (hm.runId !== myRun) return;
+      if (e.status === 401 || e.status === 400 || e.status === 429) {
+        hm.error = e.message;
+        hm.loading = false;
+        hm.version++;
+        renderHeatmap();
+        return;
+      }
+      hm.spplists.set(code, []);
+    }
+    hm.done++;
+    const now = Date.now();
+    if (now - lastPaint > 250 || hm.done === hm.total) {
+      lastPaint = now;
+      hm.version++;
+      renderHeatmap();
+    }
+  }
+  if (hm.runId !== myRun) return;
+  hm.loading = false;
+  hm.version++;
+  renderHeatmap();
+}
+
+async function hmLoadFallbackCenters(regions, countryCode) {
+  const todo = regions.filter((r) => !hm.centers.has(r.code));
+  if (!todo.length) return;
+  for (const r of todo) {
+    if (hm.level !== "country" || hm.country?.code !== countryCode) return;
+    try {
+      const info = await limiter(() => api(`/api/ebird/ref/region/info/${encodeURIComponent(r.code)}`));
+      if (hm.level !== "country" || hm.country?.code !== countryCode) return;
+      const b = info && info.bounds;
+      if (b && isFinite(b.minX) && isFinite(b.maxX) && isFinite(b.minY) && isFinite(b.maxY)) {
+        hm.centers.set(r.code, [(b.minY + b.maxY) / 2, (b.minX + b.maxX) / 2]);
+      } else {
+        hm.centers.set(r.code, null);
+      }
+    } catch (e) {
+      hm.centers.set(r.code, null);
+    }
+    hm.version++;
+    renderHeatmap();
+  }
+}
+
+async function enterHeatmap() {
+  ensureHmMap();
+  setTimeout(() => hm.map.invalidateSize());
+  if (!ck.all && !ck.allLoading) loadAllTaxonomy();
+  if (!hm.worldGeo) {
+    hm.error = "";
+    hm.version++;
+    renderHeatmap();
+    try {
+      const [geo, regs] = await Promise.all([
+        api("/api/boundaries/world"),
+        api("/api/ebird/ref/region/list/country/world").catch(() => []),
+      ]);
+      hm.worldGeo = geo;
+      hm.worldRegions = Array.isArray(regs) ? regs : [];
+      const regByCode = new Map(hm.worldRegions.map((r) => [r.code.toUpperCase(), r.name]));
+      for (const f of geo.features || []) {
+        const p = f.properties || {};
+        if (p.code) {
+          hm.countryMeta.set(p.code, { code: p.code, iso3: p.iso3 || "", name: regByCode.get(p.code) || p.name || p.code });
+        }
+      }
+      await hmHydrateCache(Array.from(hm.countryMeta.keys()));
+    } catch (e) {
+      hm.error = e.message || "Couldn't load world map boundaries.";
+    }
+    hm.version++;
+  }
+  renderHeatmap();
+}
+
+async function openHmCountry(code, bounds = null) {
+  const meta = hm.countryMeta.get(code) || { code, iso3: "", name: code };
+  hm.runId++;
+  const myRun = hm.runId;
+  hm.loading = false;
+  hm.error = "";
+  hm.level = "country";
+  hm.country = meta;
+  hm.version++;
+  renderHeatmap();
+  if (bounds && bounds.isValid()) {
+    hm.map.fitBounds(bounds, { padding: [24, 24], maxZoom: 6 });
+  }
+  try {
+    const [regs, geo] = await Promise.all([
+      hm.adm1Regions.has(code)
+        ? Promise.resolve(hm.adm1Regions.get(code))
+        : api(`/api/ebird/ref/region/list/subnational1/${encodeURIComponent(code)}`).catch(() => []),
+      meta.iso3
+        ? (hm.adm1Geo.has(meta.iso3)
+          ? Promise.resolve(hm.adm1Geo.get(meta.iso3))
+          : api(`/api/boundaries/adm1/${encodeURIComponent(meta.iso3)}`).catch(() => ({ type: "FeatureCollection", features: [] })))
+        : Promise.resolve({ type: "FeatureCollection", features: [] }),
+    ]);
+    if (hm.runId !== myRun || hm.level !== "country" || hm.country?.code !== code) return;
+    hm.adm1Regions.set(code, Array.isArray(regs) ? regs : []);
+    if (meta.iso3) hm.adm1Geo.set(meta.iso3, geo);
+    const list = hm.adm1Regions.get(code);
+    if (geo && geo.features && geo.features.length) {
+      const gb = hmSafeBounds(geo);
+      if (gb) hm.map.fitBounds(gb, { padding: [24, 24], maxZoom: 7 });
+    }
+    if (list.length) {
+      await hmHydrateCache(list.map((r) => r.code));
+      if (hm.runId !== myRun) return;
+      hm.version++;
+      renderHeatmap();
+      const missing = list.filter((r) => !hm.spplists.has(r.code)).map((r) => r.code);
+      if (missing.length) hmFetchRegions(missing);
+      const { unmatched } = hmMatchAdm1((geo && geo.features) || [], list, code);
+      if (unmatched.length && unmatched.length <= 40) hmLoadFallbackCenters(unmatched, code);
+    } else {
+      await hmHydrateCache([code]);
+      if (!hm.spplists.has(code)) hmFetchRegions([code]);
+      else { hm.version++; renderHeatmap(); }
+    }
+  } catch (e) {
+    if (hm.runId !== myRun) return;
+    hm.error = e.message || "Couldn't load regions for " + meta.name;
+    hm.version++;
+    renderHeatmap();
+  }
+}
+
+function hmBackToWorld() {
+  hm.runId++;
+  hm.loading = false;
+  hm.error = "";
+  hm.level = "world";
+  hm.country = null;
+  hm.version++;
+  if (hm.map) hm.map.setView([20, 10], 2);
+  renderHeatmap();
+}
+
+function hmTooltipHTML(name, st, clickable) {
+  if (!st) {
+    return `<b>${esc(name)}</b><br><span class="hm-tip-sub">${clickable ? "Not loaded yet · click to open states" : "Not loaded yet"}</span>`;
+  }
+  const noun = hm.starredOnly
+    ? (lifeOn() ? `starred lifer${st.lifers === 1 ? "" : "s"}` : `starred species`)
+    : (lifeOn() ? `possible lifer${st.lifers === 1 ? "" : "s"}${liferWho()}` : "species");
+  let html = `<b>${esc(name)}</b><br><span class="hm-tip-num">${st.lifers.toLocaleString()}</span> ${noun}`;
+  if (lifeOn() && st.total) html += `<br><span class="hm-tip-sub">of ${st.total.toLocaleString()} ${hm.starredOnly ? "starred " : ""}species (${pct(st.pct)})</span>`;
+  if (st.perPerson) {
+    html += `<br><span class="hm-tip-sub">${st.perPerson.map((p) => `${esc(p.name)}: <b>${p.n.toLocaleString()}</b>`).join(" · ")}</span>`;
+  }
+  if (clickable) html += `<br><span class="hm-tip-sub">Click to view states / provinces</span>`;
+  return html;
+}
+
+function renderHeatmap() {
+  if (prefs.view !== "heatmap" || !hm.map) return;
+  const key = JSON.stringify([
+    hm.level, hm.country?.code, hm.mode, hm.starredOnly, hm.topOpen,
+    hm.loading, hm.done, hm.total, hm.error, hm.version,
+    lifeKey(), state.trip.stars, state.trip.starFamilies,
+    ck.all ? ck.all.length : 0, ck.allLoading, ck.allError,
+  ]);
+  if (key === hm.renderKey) return;
+  hm.renderKey = key;
+
+  const isCountry = hm.level === "country" && hm.country;
+  $("#hmBack").hidden = !isCountry;
+  $("#hmTitle").textContent = isCountry ? hm.country.name : "World";
+  $("#hmMode").value = hm.mode;
+  $("#hmStarred").checked = hm.starredOnly;
+
+  // Determine the active regions & GeoJSON for the current level
+  const regionList = isCountry
+    ? (hm.adm1Regions.get(hm.country.code) || [])
+    : Array.from(hm.countryMeta.values());
+  const activeCodes = isCountry
+    ? (regionList.length ? regionList.map((r) => r.code) : [hm.country.code])
+    : Array.from(hm.countryMeta.keys());
+  const loadedCodes = activeCodes.filter((c) => hm.spplists.has(c));
+  const missingCount = activeCodes.length - loadedCodes.length;
+
+  // Bar controls & status
+  const loadBtn = $("#hmLoad");
+  const stopBtn = $("#hmStop");
+  const statusEl = $("#hmStatus");
+  const progEl = $("#hmProgress");
+  stopBtn.hidden = !hm.loading;
+  progEl.hidden = !hm.loading;
+  if (hm.loading && hm.total) {
+    $("i", progEl).style.width = Math.max(3, Math.round((hm.done / hm.total) * 100)) + "%";
+  }
+
+  if (hm.error) {
+    statusEl.className = "hm-status err";
+    statusEl.textContent = hm.error;
+  } else if (ck.allLoading) {
+    statusEl.className = "hm-status";
+    statusEl.textContent = "Loading eBird species list…";
+  } else if (!hm.worldGeo) {
+    statusEl.className = "hm-status";
+    statusEl.textContent = "Loading world map…";
+  } else if (hm.loading) {
+    statusEl.className = "hm-status";
+    statusEl.textContent = `Loading ${hm.done} of ${hm.total} ${isCountry ? "states/provinces" : "countries"}…`;
+  } else if (isCountry && !hm.adm1Regions.has(hm.country.code)) {
+    statusEl.className = "hm-status";
+    statusEl.textContent = `Loading regions for ${hm.country.name}…`;
+  } else if (isCountry && !regionList.length) {
+    statusEl.className = "hm-status";
+    statusEl.textContent = "No states/provinces on eBird — showing country total.";
+  } else if (loadedCodes.length) {
+    statusEl.className = "hm-status";
+    statusEl.textContent = `${loadedCodes.length} of ${activeCodes.length} ${isCountry ? "regions" : "countries"} loaded (cached 30 days).${!isCountry ? " Click any country to zoom into states." : ""}`;
+  } else {
+    statusEl.className = "hm-status";
+    statusEl.textContent = isCountry ? "" : "Click Load heatmap to fetch country species lists (saved 30 days), or click any country to view its states.";
+  }
+
+  loadBtn.hidden = hm.loading || !hm.worldGeo || !missingCount || (isCountry && !hm.adm1Regions.has(hm.country.code));
+  if (!loadBtn.hidden) {
+    loadBtn.textContent = loadedCodes.length
+      ? `Resume (${missingCount} left)`
+      : `Load ${isCountry ? "states" : "world"} (${missingCount})`;
+  }
+
+  // Compute stats & max for color scaling
+  const statsByCode = new Map();
+  let maxVal = 0;
+  for (const c of loadedCodes) {
+    const st = hmStats(c);
+    if (!st) continue;
+    statsByCode.set(c, st);
+    const v = hm.mode === "pct" ? st.pct : st.lifers;
+    if (v > maxVal) maxVal = v;
+  }
+
+  // Draw polygons & fallback markers
+  hm.polyLayer.clearLayers();
+  hm.markerLayer.clearLayers();
+  hm.featureLayers.clear();
+
+  if (!isCountry && hm.worldGeo) {
+    L.geoJSON(hm.worldGeo, {
+      style: (f) => {
+        const c = f.properties?.code;
+        const st = statsByCode.get(c);
+        const v = st ? (hm.mode === "pct" ? st.pct : st.lifers) : null;
+        return {
+          fillColor: hmColor(v, maxVal),
+          fillOpacity: st ? 0.78 : 0.45,
+          color: st ? "#6b624d" : "#a8a18e",
+          weight: 0.9,
+          dashArray: st ? null : "2 2",
+        };
+      },
+      onEachFeature: (f, layer) => {
+        const c = f.properties?.code;
+        const meta = hm.countryMeta.get(c) || { code: c, iso3: f.properties?.iso3 || "", name: f.properties?.name || c };
+        const st = statsByCode.get(c);
+        hm.featureLayers.set(c, layer);
+        layer.bindTooltip(hmTooltipHTML(meta.name, st, true), { sticky: true, className: "hm-tip" });
+        layer.on("mouseover", () => layer.setStyle({ weight: 2, color: "#26302a", fillOpacity: st ? 0.9 : 0.65 }));
+        layer.on("mouseout", () => layer.setStyle({ weight: 0.9, color: st ? "#6b624d" : "#a8a18e", fillOpacity: st ? 0.78 : 0.45 }));
+        layer.on("click", () => openHmCountry(meta.code, hmSafeBounds(layer)));
+      },
+    }).addTo(hm.polyLayer);
+  } else if (isCountry) {
+    const geo = hm.country.iso3 ? hm.adm1Geo.get(hm.country.iso3) : null;
+    if (regionList.length && geo && geo.features && geo.features.length) {
+      const { matched, unmatched } = hmMatchAdm1(geo.features, regionList, hm.country.code);
+      geo.features.forEach((f, idx) => {
+        const reg = matched.get(idx);
+        const st = reg ? statsByCode.get(reg.code) : null;
+        const v = st ? (hm.mode === "pct" ? st.pct : st.lifers) : null;
+        const layer = L.geoJSON(f, {
+          style: {
+            fillColor: hmColor(v, maxVal),
+            fillOpacity: st ? 0.8 : 0.4,
+            color: st ? "#5c5340" : "#a8a18e",
+            weight: 1,
+            dashArray: st ? null : "2 2",
+          },
+        });
+        const label = reg ? reg.name : (f.properties?.name || "");
+        if (reg) hm.featureLayers.set(reg.code, layer);
+        layer.bindTooltip(hmTooltipHTML(label, st, false), { sticky: true, className: "hm-tip" });
+        if (reg) {
+          layer.bindPopup(`<b>${esc(reg.name)}</b><br>${st ? `${st.lifers.toLocaleString()} ${hm.starredOnly ? "starred " : ""}${lifeOn() ? "lifers" : "species"} of ${st.total.toLocaleString()}` : "Not loaded yet"}<br><a href="https://ebird.org/region/${encodeURIComponent(reg.code)}" target="_blank" rel="noopener">Open on eBird ↗</a>`);
+        }
+        layer.on("mouseover", () => layer.setStyle({ weight: 2.2, color: "#26302a", fillOpacity: st ? 0.92 : 0.6 }));
+        layer.on("mouseout", () => layer.setStyle({ weight: 1, color: st ? "#5c5340" : "#a8a18e", fillOpacity: st ? 0.8 : 0.4 }));
+        layer.addTo(hm.polyLayer);
+      });
+      // Fallback circle markers for any eBird subnational1 regions that didn't match a polygon
+      for (const r of unmatched) {
+        const pt = hm.centers.get(r.code);
+        if (!pt) continue;
+        const st = statsByCode.get(r.code);
+        const v = st ? (hm.mode === "pct" ? st.pct : st.lifers) : null;
+        const m = L.circleMarker(pt, {
+          radius: 9,
+          fillColor: hmColor(v, maxVal),
+          fillOpacity: 0.9,
+          color: "#26302a",
+          weight: 1.5,
+        });
+        hm.featureLayers.set(r.code, m);
+        m.bindTooltip(hmTooltipHTML(r.name, st, false), { className: "hm-tip" });
+        m.bindPopup(`<b>${esc(r.name)}</b><br>${st ? `${st.lifers.toLocaleString()} ${lifeOn() ? "lifers" : "species"} of ${st.total.toLocaleString()}` : "Not loaded yet"}<br><a href="https://ebird.org/region/${encodeURIComponent(r.code)}" target="_blank" rel="noopener">Open on eBird ↗</a>`);
+        m.addTo(hm.markerLayer);
+      }
+    } else if (hm.worldGeo) {
+      // No ADM1 polygons available: show country outline + circle markers for any regions with centers
+      const cf = (hm.worldGeo.features || []).find((f) => f.properties?.code === hm.country.code);
+      if (cf) {
+        const st = !regionList.length ? statsByCode.get(hm.country.code) : null;
+        const v = st ? (hm.mode === "pct" ? st.pct : st.lifers) : null;
+        L.geoJSON(cf, {
+          style: { fillColor: hmColor(v, maxVal), fillOpacity: st ? 0.78 : 0.25, color: "#5c5340", weight: 1.5 },
+        }).bindTooltip(hmTooltipHTML(hm.country.name, st, false), { sticky: true, className: "hm-tip" }).addTo(hm.polyLayer);
+      }
+      for (const r of regionList) {
+        const pt = hm.centers.get(r.code);
+        if (!pt) continue;
+        const st = statsByCode.get(r.code);
+        const v = st ? (hm.mode === "pct" ? st.pct : st.lifers) : null;
+        const m = L.circleMarker(pt, {
+          radius: 9, fillColor: hmColor(v, maxVal), fillOpacity: 0.9, color: "#26302a", weight: 1.5,
+        });
+        hm.featureLayers.set(r.code, m);
+        m.bindTooltip(hmTooltipHTML(r.name, st, false), { className: "hm-tip" });
+        m.bindPopup(`<b>${esc(r.name)}</b><br>${st ? `${st.lifers.toLocaleString()} ${lifeOn() ? "lifers" : "species"} of ${st.total.toLocaleString()}` : "Not loaded yet"}<br><a href="https://ebird.org/region/${encodeURIComponent(r.code)}" target="_blank" rel="noopener">Open on eBird ↗</a>`);
+        m.addTo(hm.markerLayer);
+      }
+    }
+  }
+
+  // Legend
+  const leg = $("#hmLegend");
+  if (statsByCode.size) {
+    leg.hidden = false;
+    const title = hm.starredOnly
+      ? (hm.mode === "pct" ? "% of starred targets" : (lifeOn() ? "Starred lifers" : "Starred species"))
+      : (hm.mode === "pct" ? "% lifers of region" : (lifeOn() ? `Possible lifers${liferWho()}` : "Species recorded"));
+    const mid = hm.mode === "pct" ? pct(maxVal / 2) : Math.round(maxVal / 2).toLocaleString();
+    const top = hm.mode === "pct" ? pct(maxVal) : maxVal.toLocaleString();
+    leg.innerHTML = `<div class="hm-leg-title">${title}</div>
+      <div class="hm-leg-ramp">${HM_RAMP.map((c) => `<span style="background:${c}"></span>`).join("")}</div>
+      <div class="hm-leg-ticks"><span>0</span><span>${mid}</span><span>${top}</span></div>
+      ${missingCount ? `<div class="hm-leg-unloaded"><i></i>Not loaded yet</div>` : ""}`;
+  } else {
+    leg.hidden = true;
+  }
+
+  // Top regions panel
+  const topEl = $("#hmTop");
+  if (statsByCode.size) {
+    topEl.hidden = false;
+    const ranked = [];
+    for (const [code, st] of statsByCode) {
+      const name = isCountry
+        ? (regionList.find((r) => r.code === code)?.name || hm.country.name)
+        : (hm.countryMeta.get(code)?.name || code);
+      const val = hm.mode === "pct" ? st.pct : st.lifers;
+      if (val > 0 || !hm.starredOnly) ranked.push({ code, name, st, val });
+    }
+    ranked.sort((a, b) => b.val - a.val || b.st.lifers - a.st.lifers || a.name.localeCompare(b.name));
+    const shown = ranked.slice(0, 15);
+    topEl.innerHTML = `<div class="hm-top-h" data-hm-top-toggle><span>Top ${isCountry ? "regions" : "countries"}</span><span>${hm.topOpen ? "▾" : "▸"}</span></div>` +
+      (hm.topOpen ? `<ol class="hm-top-list">${shown.length ? shown.map((x) => `<li data-hm-drill="${esc(x.code)}" title="${esc(x.name)}: ${x.st.lifers.toLocaleString()} of ${x.st.total.toLocaleString()}">
+        <span class="hm-top-name">${esc(x.name)}</span>
+        <span class="hm-top-val">${hm.mode === "pct" ? pct(x.st.pct) : x.st.lifers.toLocaleString()}</span>
+      </li>`).join("") : `<li class="fine" style="padding:6px 10px">No matches</li>`}</ol>` : "");
+  } else {
+    topEl.hidden = true;
+  }
+}
+
+$("#hmBack").addEventListener("click", hmBackToWorld);
+$("#hmLoad").addEventListener("click", () => {
+  const isCountry = hm.level === "country" && hm.country;
+  const regs = isCountry ? (hm.adm1Regions.get(hm.country.code) || []) : null;
+  const codes = isCountry
+    ? (regs.length ? regs.map((r) => r.code) : [hm.country.code])
+    : Array.from(hm.countryMeta.keys());
+  hmFetchRegions(codes);
+});
+$("#hmStop").addEventListener("click", () => {
+  hm.runId++;
+  hm.loading = false;
+  hm.version++;
+  renderHeatmap();
+});
+$("#hmMode").addEventListener("change", (e) => { hm.mode = e.target.value; renderHeatmap(); });
+$("#hmStarred").addEventListener("change", (e) => { hm.starredOnly = e.target.checked; renderHeatmap(); });
+$("#hmTop").addEventListener("click", (e) => {
+  if (e.target.closest("[data-hm-top-toggle]")) { hm.topOpen = !hm.topOpen; renderHeatmap(); return; }
+  const li = e.target.closest("[data-hm-drill]");
+  if (!li) return;
+  const code = li.dataset.hmDrill;
+  const layer = hm.featureLayers.get(code);
+  if (hm.level === "world") {
+    openHmCountry(code, layer ? hmSafeBounds(layer) : null);
+  } else if (layer) {
+    if (layer.getBounds) hm.map.fitBounds(hmSafeBounds(layer), { padding: [40, 40], maxZoom: 7 });
+    else if (layer.getLatLng) hm.map.panTo(layer.getLatLng());
+    if (layer.openPopup) layer.openPopup();
+  }
+});
+
+/* Map / Checklist / Heatmap switch for the big pane. */
 function applyView() {
-  const on = prefs.view === "checklist";
-  $("#map").hidden = on;
-  $("#checklist").hidden = !on;
-  $(".view-float").hidden = on;
-  $$("[data-view]").forEach((b) => { b.classList.toggle("on", b.dataset.view === (on ? "checklist" : "map")); b.setAttribute("aria-pressed", String(b.classList.contains("on"))); });
-  if (on) { ck.key = ""; render(); } else setTimeout(() => map.invalidateSize());
+  const view = prefs.view === "checklist" || prefs.view === "heatmap" ? prefs.view : "map";
+  $("#map").hidden = view !== "map";
+  $("#checklist").hidden = view !== "checklist";
+  $("#heatmap").hidden = view !== "heatmap";
+  $(".view-float").hidden = view !== "map";
+  $$("[data-view]").forEach((b) => { b.classList.toggle("on", b.dataset.view === view); b.setAttribute("aria-pressed", String(b.dataset.view === view)); });
+  if (view === "checklist") { ck.key = ""; render(); }
+  else if (view === "heatmap") enterHeatmap();
+  else setTimeout(() => map.invalidateSize());
 }
 document.addEventListener("click", (e) => {
   const v = e.target.closest("[data-view]");

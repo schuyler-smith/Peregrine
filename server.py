@@ -43,6 +43,8 @@ EBIRD = "https://api.ebird.org/v2/"
 NOMINATIM = "https://nominatim.openstreetmap.org/"
 OSRM = "https://router.project-osrm.org/"
 WIKIDATA_SPARQL = "https://query.wikidata.org/sparql"
+WORLD_GEO_URL = "https://raw.githubusercontent.com/nvkelso/natural-earth-vector/master/geojson/ne_110m_admin_0_countries.geojson"
+GEOBOUNDARIES = "https://www.geoboundaries.org/api/current/gbOpen/"
 USER_AGENT = "Peregrine-BirdTripPlanner/1.0 (personal, locally hosted)"
 
 def env(name, default=""):
@@ -71,6 +73,7 @@ _last_nominatim = [0.0]
 _osrm_lock = threading.Lock()            # the public OSRM demo server: <= 1 request/sec
 _last_osrm = [0.0]
 _wikidata_lock = threading.Lock()        # one Wikidata query at a time
+_geo_lock = threading.Lock()             # serialize boundary GeoJSON downloads
 _file_lock = threading.Lock()
 
 
@@ -337,6 +340,123 @@ def parse_latlng(text):
     if not (-90 <= lat <= 90 and -180 <= lng <= 180):
         raise ValueError("Bad coordinates.")
     return lat, lng
+
+
+# ---------------------------------------------------------------- map boundaries (heatmap)
+GEO_TTL = 90 * 86400
+ISO3_RE = re.compile(r"^[A-Z]{3}$")
+SPPLIST_CODE_RE = re.compile(r"^[A-Za-z0-9\-]{2,20}$")
+
+
+def _clean_iso(v):
+    v = (v or "").strip().upper()
+    return "" if not v or v == "-99" else v
+
+
+def boundaries_world():
+    """World country polygons (Natural Earth 110m), trimmed to {code, iso3, name} and cached 90 days."""
+    key = "geo:world:v1"
+    hit = cache_get(key, GEO_TTL)
+    if hit is not None:
+        return hit
+    if MOCK:
+        import mock_ebird
+        body = mock_ebird.world_geo()
+        cache_put(key, body)
+        return body
+    with _geo_lock:
+        hit = cache_get(key, GEO_TTL)
+        if hit is not None:
+            return hit
+        raw = fetch(WORLD_GEO_URL, {"User-Agent": USER_AGENT}, tries=2, timeout=45)
+        feats = []
+        for f in (raw or {}).get("features") or []:
+            p = f.get("properties") or {}
+            geom = f.get("geometry")
+            if not geom:
+                continue
+            name = p.get("NAME") or p.get("ADMIN") or ""
+            iso2 = _clean_iso(p.get("ISO_A2_EH")) or _clean_iso(p.get("ISO_A2"))
+            iso3 = _clean_iso(p.get("ISO_A3_EH")) or _clean_iso(p.get("ADM0_A3")) or _clean_iso(p.get("ISO_A3"))
+            if not iso2:
+                low = name.lower()
+                if "kosovo" in low:
+                    iso2, iso3 = "XK", iso3 or "XKX"
+                elif "somaliland" in low:
+                    iso2, iso3 = "SO", iso3 or "SOM"
+                elif "cyprus" in low:
+                    iso2, iso3 = "CY", iso3 or "CYP"
+            if not iso2:
+                continue
+            feats.append({"type": "Feature", "properties": {"code": iso2, "iso3": iso3, "name": name}, "geometry": geom})
+        body = {"type": "FeatureCollection", "features": feats}
+        cache_put(key, body)
+        return body
+
+
+def boundaries_adm1(iso3):
+    """State/province polygons for one country (geoBoundaries ADM1 simplified), cached 90 days."""
+    iso3 = (iso3 or "").strip().upper()
+    if not ISO3_RE.match(iso3):
+        raise ValueError("Bad country code.")
+    key = "geo:adm1:" + iso3 + ":v1"
+    hit = cache_get(key, GEO_TTL)
+    if hit is not None:
+        return hit
+    if MOCK:
+        import mock_ebird
+        body = mock_ebird.adm1_geo(iso3)
+        cache_put(key, body)
+        return body
+    with _geo_lock:
+        hit = cache_get(key, GEO_TTL)
+        if hit is not None:
+            return hit
+        try:
+            meta = fetch(GEOBOUNDARIES + iso3 + "/ADM1/", {"User-Agent": USER_AGENT}, tries=2, timeout=30)
+        except UpstreamError as e:
+            if e.status == 404:
+                body = {"type": "FeatureCollection", "features": []}
+                cache_put(key, body)
+                return body
+            raise
+        if isinstance(meta, list):
+            meta = meta[0] if meta else {}
+        gj_url = (meta or {}).get("simplifiedGeometryGeoJSON") or (meta or {}).get("gjDownloadURL")
+        if not gj_url:
+            body = {"type": "FeatureCollection", "features": []}
+            cache_put(key, body)
+            return body
+        raw = fetch(gj_url, {"User-Agent": USER_AGENT}, tries=2, timeout=60)
+        feats = []
+        for f in (raw or {}).get("features") or []:
+            p = f.get("properties") or {}
+            geom = f.get("geometry")
+            if not geom:
+                continue
+            feats.append({
+                "type": "Feature",
+                "properties": {
+                    "iso": (p.get("shapeISO") or "").strip(),
+                    "name": (p.get("shapeName") or "").strip(),
+                },
+                "geometry": geom,
+            })
+        body = {"type": "FeatureCollection", "features": feats}
+        cache_put(key, body)
+        return body
+
+
+def cached_spplists(codes):
+    """Return any already-cached eBird region species lists in one shot (no network calls)."""
+    out = {}
+    ttl = cache_ttl("product/spplist/X")
+    for c in (codes or [])[:600]:
+        if isinstance(c, str) and SPPLIST_CODE_RE.match(c):
+            hit = cache_get("ebird:product/spplist/" + c + "?", ttl)
+            if isinstance(hit, list):
+                out[c] = hit
+    return out
 
 
 # ---------------------------------------------------------------- life list
@@ -770,6 +890,11 @@ class Handler(SimpleHTTPRequestHandler):
                                        "mock": MOCK})
             if path == "/api/lifelists":
                 return self.send_json(all_lifelists())
+            if path == "/api/boundaries/world":
+                return self.send_json(boundaries_world())
+            m = re.match(r"^/api/boundaries/adm1/([^/]+)$", path)
+            if m:
+                return self.send_json(boundaries_adm1(m[1]))
             if path == "/api/drive":
                 src = parse_latlng(q.get("from", ""))
                 dests = [parse_latlng(x) for x in q.get("to", "").split("|") if x.strip()]
@@ -833,6 +958,12 @@ class Handler(SimpleHTTPRequestHandler):
                 if not isinstance(names, list):
                     return self.error_json(400, "Send a list of scientific names.")
                 return self.send_json(iucn_lookup(names))
+            if path == "/api/cached-spplists":
+                data = json.loads(self.body_bytes() or b"{}")
+                codes = data.get("codes") if isinstance(data, dict) else None
+                if not isinstance(codes, list):
+                    return self.error_json(400, "Send a list of region codes.")
+                return self.send_json(cached_spplists(codes))
             if path == "/api/lifelists":
                 # A new list, or a re-upload of an existing one (?id=...). Its name is in X-List-Name.
                 q = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(self.path).query))

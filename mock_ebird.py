@@ -113,8 +113,19 @@ def answer(path, query):
     if path.startswith("product/spplist/"):
         loc = path.rsplit("/", 1)[-1]
         return [c for c, n, s_, p in SPECIES if _h(loc, c) < 0.25 + p * 0.6]
+    if path.startswith("ref/region/list/country/"):
+        return [{"code": c, "name": n} for c, _, n, _ in MOCK_COUNTRIES]
+    if path.startswith("ref/region/list/subnational1/"):
+        cc = path.rsplit("/", 1)[-1].upper()
+        return [{"code": code, "name": name} for code, name, _ in _mock_states(cc)]
     if path.startswith("ref/region/info/"):
         code = path.rsplit("/", 1)[-1]
+        for cc, _, name, (w, s, e, n) in MOCK_COUNTRIES:
+            if code == cc:
+                return {"result": name, "bounds": {"minX": w, "minY": s, "maxX": e, "maxY": n}}
+            for sc, sn, (sw, ss, se, snn) in _mock_states(cc):
+                if code == sc:
+                    return {"result": f"{sn}, {name}", "bounds": {"minX": sw, "minY": ss, "maxX": se, "maxY": snn}}
         return {"result": "Sample County %s, New York, US" % code[-3:]}
     m = re.match(r"data/obs/([^/]+)/historic/(\d+)/(\d+)/(\d+)", path)
     if m:
@@ -168,3 +179,58 @@ def geocode(endpoint, query):
     off = _h(q)
     return [{"display_name": "%s, New York, USA" % q, "name": q.split(",")[0],
              "lat": str(42.0 + off * 1.5 + i * 0.3), "lon": str(-78.0 + off * 3 + i * 0.4)} for i in range(3)]
+
+
+MOCK_COUNTRIES = [
+    ("US", "USA", "United States", (-124.0, 25.0, -67.0, 49.0)),
+    ("CA", "CAN", "Canada", (-138.0, 49.0, -55.0, 68.0)),
+    ("MX", "MEX", "Mexico", (-117.0, 15.0, -87.0, 32.0)),
+    ("CO", "COL", "Colombia", (-79.0, -4.0, -67.0, 12.0)),
+    ("PE", "PER", "Peru", (-81.0, -18.0, -69.0, -1.0)),
+    ("BR", "BRA", "Brazil", (-73.0, -32.0, -35.0, 4.0)),
+    ("GB", "GBR", "United Kingdom", (-6.0, 50.0, 2.0, 59.0)),
+    ("ZA", "ZAF", "South Africa", (16.5, -35.0, 33.0, -22.0)),
+    ("IN", "IND", "India", (68.0, 8.0, 97.0, 35.0)),
+    ("AU", "AUS", "Australia", (113.0, -39.0, 154.0, -11.0)),
+]
+
+
+def _box_poly(w, s, e, n):
+    return {"type": "Polygon", "coordinates": [[[w, s], [e, s], [e, n], [w, n], [w, s]]]}
+
+
+def _mock_states(cc):
+    for c, _, name, (w, s, e, n) in MOCK_COUNTRIES:
+        if c == cc:
+            mx, my = (w + e) / 2, (s + n) / 2
+            return [
+                (f"{cc}-NW", f"Northwest {name}", (w, my, mx, n)),
+                (f"{cc}-NE", f"Northeast {name}", (mx, my, e, n)),
+                (f"{cc}-SW", f"Southwest {name}", (w, s, mx, my)),
+                (f"{cc}-SE", f"Southeast {name}", (mx, s, e, my)),
+            ]
+    return []
+
+
+def world_geo():
+    return {
+        "type": "FeatureCollection",
+        "features": [
+            {"type": "Feature", "properties": {"code": c, "iso3": iso3, "name": name}, "geometry": _box_poly(*box)}
+            for c, iso3, name, box in MOCK_COUNTRIES
+        ],
+    }
+
+
+def adm1_geo(iso3):
+    iso3 = (iso3 or "").upper()
+    for c, c3, _, _ in MOCK_COUNTRIES:
+        if c3 == iso3:
+            return {
+                "type": "FeatureCollection",
+                "features": [
+                    {"type": "Feature", "properties": {"iso": sc, "name": sn}, "geometry": _box_poly(*box)}
+                    for sc, sn, box in _mock_states(c)
+                ],
+            }
+    return {"type": "FeatureCollection", "features": []}
