@@ -60,7 +60,9 @@
         <span class="seg view-switch" role="group" aria-label="Show the map, trip checklist, or lifer heatmap"><button type="button" data-view="map">Map</button><button type="button" data-view="checklist">Checklist</button><button type="button" data-view="heatmap" class="on">Heatmap</button></span>
         <button type="button" id="hmBack" class="ghost small" hidden>← World</button>
         <span id="hmTitle" class="hm-title">World</span>
+        <button type="button" id="hmCountryCount" class="hm-count-pill" hidden></button>
         <button type="button" id="hmLoad" class="primary small" hidden>Load heatmap</button>
+        <button type="button" id="hmRefresh" class="ghost small" hidden title="Re-fetch fresh species lists from eBird for this view">↻ Update</button>
         <button type="button" id="hmStop" class="ghost small" hidden>Pause</button>
         <span id="hmStatus" class="hm-status"></span>
         <div class="hm-controls">
@@ -150,6 +152,7 @@
     <section id="tab-whole" class="tab-body" hidden></section>
     <section id="tab-party" class="tab-body" hidden><div id="party" class="party"></div></section>
     <section id="tab-lifelist" class="tab-body" hidden><div id="lifelist" class="lifelist"></div></section>
+    <section id="tab-hm-region" class="tab-body" hidden><div id="hmRegion" class="hm-region"></div></section>
   </aside>
 </main>
 

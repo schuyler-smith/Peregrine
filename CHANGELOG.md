@@ -3,6 +3,16 @@
 All notable changes to Peregrine are documented here.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`.
 
+## [1.4.0] - 2026-12-09
+### Changed
+- Country and state/province eBird species lists (`product/spplist/`) and region metadata (`ref/region/list/`, `ref/region/info/`) are now cached persistently on disk so they don't repeatedly re-ping eBird; uncached regions still pull locally on demand.
+- Added a **↻ Update** button on the Heatmap bar (and `?refresh=1` server support) to manually refresh cached species lists from eBird, along with local cache date status.
+
+## [1.3.0] - 2026-12-09
+### Added
+- Open-eye (**Seen**) and closed-eye (**Unseen**) toggle buttons both at the top of the Lifelist tab and inside each expanded bird family.
+- Clickable possible-lifer counts on the Heatmap (**Top countries / regions** pills, state/province map popups, and the country header count pill) that open that region's species and possible-lifers list in the right panel, grouped by family with **Lifers only**, **★ Starred only**, search, and target starring.
+
 ## [1.2.0] - 2026-12-07
 ### Added
 - **Lifer Heatmap** (`Map | Checklist | Heatmap`): world country choropleth shaded by possible lifer count or `%` of species, with click-to-drill-down into states/provinces (`subnational1`), 30-day cached eBird species lists, 90-day cached map boundaries, live progress with Pause/Resume, **★ Starred only** filtering, party breakdown tooltips, and a **Top countries / regions** list.

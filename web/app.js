@@ -1000,7 +1000,10 @@ document.addEventListener("click", (e) => {
 });
 
 // ------------------------------------------------------------------ lifelist tab
-const ll = { selected: null, q: "", showSeen: true, showNotSeen: false, famNotSeen: new Set(), starredOnly: false, open: new Set(), shellKey: "", bodyKey: "" };
+const EYE_OPEN = `<svg class="ll-eye-ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M1.5 10s3.2-5.5 8.5-5.5S18.5 10 18.5 10s-3.2 5.5-8.5 5.5S1.5 10 1.5 10Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="10" cy="10" r="2.6" fill="currentColor"/></svg>`;
+const EYE_CLOSED = `<svg class="ll-eye-ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 8.5c2 3.2 4.8 4.8 8 4.8s6-1.6 8-4.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M4.5 11.4 3 13.8M8 13l-.7 2.6M12 13l.7 2.6M15.5 11.4 17 13.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
+const ll = { selected: null, q: "", showSeen: true, showNotSeen: false, famSeen: new Map(), famNotSeen: new Map(), starredOnly: false, open: new Set(), shellKey: "", bodyKey: "" };
+const hmReg = { code: "", name: "", prevTab: "trip", lifersOnly: true, starredOnly: false, q: "", shellKey: "", bodyKey: "" };
 let llTaxCache = null;
 
 function llTaxIndex() {
@@ -1119,8 +1122,8 @@ function renderLifelist() {
         <button type="button" class="ghost small" id="llToggleAll">Expand all</button>
       </div>
       <div class="ll-filters">
-        <label class="ll-opt"><input type="checkbox" id="llShowSeen" ${ll.showSeen ? "checked" : ""}> Seen</label>
-        <label class="ll-opt"><input type="checkbox" id="llShowNotSeen" ${ll.showNotSeen ? "checked" : ""}> Not Seen</label>
+        <button type="button" id="llShowSeen" class="ll-eye-btn ${ll.showSeen ? "on" : ""}" aria-pressed="${ll.showSeen}" title="Toggle seen species across all families">${EYE_OPEN} Seen</button>
+        <button type="button" id="llShowNotSeen" class="ll-eye-btn ${ll.showNotSeen ? "on" : ""}" aria-pressed="${ll.showNotSeen}" title="Toggle unseen species across all families">${EYE_CLOSED} Unseen</button>
         <label class="toggle starred-toggle"><input type="checkbox" id="llStarred" ${ll.starredOnly ? "checked" : ""}> ★ Starred only</label>
       </div>
       <div id="llFams" class="ll-fams"></div>`;
@@ -1156,12 +1159,16 @@ function renderLifelistBody(selected) {
   const sumEl = $("#llSummary");
   if (!famsEl || !sumEl) return;
   const openKey = Array.from(ll.open).sort().join("|");
-  const famNotSeenKey = Array.from(ll.famNotSeen).sort().join("|");
-  const filterKey = `${ll.showSeen ? 1 : 0}${ll.showNotSeen ? 1 : 0}${ll.starredOnly ? 1 : 0}:${famNotSeenKey}`;
+  const famSeenKey = Array.from(ll.famSeen.entries()).sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => k + "=" + (v ? 1 : 0)).join("|");
+  const famNotSeenKey = Array.from(ll.famNotSeen.entries()).sort((a, b) => a[0].localeCompare(b[0])).map(([k, v]) => k + "=" + (v ? 1 : 0)).join("|");
+  const filterKey = `${ll.showSeen ? 1 : 0}${ll.showNotSeen ? 1 : 0}${ll.starredOnly ? 1 : 0}:${famSeenKey}:${famNotSeenKey}`;
   const starsKey = JSON.stringify([state.trip.stars, state.trip.starFamilies]);
   const bodyKey = selected.map((l) => l.id + ":" + l.count).join(",") + "|" + ll.q + "|" + openKey + "|" + filterKey + "|" + starsKey;
   if (bodyKey === ll.bodyKey) return;
   ll.bodyKey = bodyKey;
+  const gSeen = $("#llShowSeen"), gUnseen = $("#llShowNotSeen");
+  if (gSeen) { gSeen.classList.toggle("on", ll.showSeen); gSeen.setAttribute("aria-pressed", String(ll.showSeen)); }
+  if (gUnseen) { gUnseen.classList.toggle("on", ll.showNotSeen); gUnseen.setAttribute("aria-pressed", String(ll.showNotSeen)); }
   if (!selected.length) {
     sumEl.innerHTML = "";
     famsEl.innerHTML = `<div class="empty">Tick at least one person above to view their life list.</div>`;
@@ -1178,12 +1185,6 @@ function renderLifelistBody(selected) {
     starSpN ? `${starSpN} species` : "",
   ].filter(Boolean).join(", ");
   sumEl.innerHTML = `<p class="big plain"><b>${merged.total}</b>species <span class="ll-fam-tot">in ${seenFams} of ${idx.families.length} families${starNote ? ` · <span class="ll-star-note">★ ${starNote} targeted</span>` : ""}</span></p>`;
-  if (!ll.showSeen && !ll.showNotSeen) {
-    famsEl.innerHTML = `<div class="empty">Tick <b>Seen</b> or <b>Not Seen</b> above to show species.</div>`;
-    const btn = $("#llToggleAll");
-    if (btn) btn.disabled = true;
-    return;
-  }
   const q = ll.q.toLowerCase();
   const directStars = new Set(state.trip.stars || []);
   const matchedStarCodes = new Set();
@@ -1207,10 +1208,10 @@ function renderLifelistBody(selected) {
   for (const f of idx.families) {
     const birds = merged.byFam.get(f.name) || [];
     const seenCount = birds.length;
+    const notSeenCount = f.total - seenCount;
     const famStar = isFamilyStarred(f.name);
-    const showFamNotSeen = ll.showNotSeen || ll.famNotSeen.has(f.name);
-    if (!ll.showSeen && !showFamNotSeen && !ll.starredOnly) continue;
-    if (!ll.showSeen && seenCount === f.total && !ll.starredOnly) continue;
+    const showFamSeen = ll.famSeen.has(f.name) ? ll.famSeen.get(f.name) : ll.showSeen;
+    const showFamNotSeen = ll.famNotSeen.has(f.name) ? ll.famNotSeen.get(f.name) : ll.showNotSeen;
     const famMatch = q ? f.name.toLowerCase().includes(q) : false;
     let items = null;
     let hasDirectStar = false;
@@ -1225,11 +1226,11 @@ function renderLifelistBody(selected) {
         if (ll.starredOnly) {
           if (!isDirect && !famStar) continue;
           if (!isDirect) {
-            if (isSeen && !ll.showSeen) continue;
+            if (isSeen && !showFamSeen) continue;
             if (!isSeen && !showFamNotSeen) continue;
           }
         } else {
-          if (isSeen && !ll.showSeen) continue;
+          if (isSeen && !showFamSeen) continue;
           if (!isSeen && !showFamNotSeen) continue;
         }
         if (q && !famMatch && !(t.comName || "").toLowerCase().includes(q) && !(t.sciName || "").toLowerCase().includes(q)) continue;
@@ -1250,12 +1251,16 @@ function renderLifelistBody(selected) {
     const open = (q && items && items.length > 0) || (ll.starredOnly && hasDirectStar) || ll.open.has(f.name);
     let inner = "";
     if (open) {
-      const notSeenCount = f.total - seenCount;
-      if (!ll.showNotSeen && !ll.starredOnly && notSeenCount > 0) {
-        inner += `<div class="ll-fam-bar"><label class="ll-opt"><input type="checkbox" data-ll-fam-notseen="${esc(f.name)}" ${ll.famNotSeen.has(f.name) ? "checked" : ""}> Not Seen (${notSeenCount})</label></div>`;
+      if (!ll.starredOnly) {
+        inner += `<div class="ll-fam-bar">
+          <button type="button" class="ll-eye-btn small ${showFamSeen ? "on" : ""}" data-ll-fam-seen="${esc(f.name)}" aria-pressed="${showFamSeen}" ${seenCount ? "" : "disabled"} title="${showFamSeen ? "Hide seen species" : "Show seen species"}">${EYE_OPEN} Seen (${seenCount})</button>
+          <button type="button" class="ll-eye-btn small ${showFamNotSeen ? "on" : ""}" data-ll-fam-notseen="${esc(f.name)}" aria-pressed="${showFamNotSeen}" ${notSeenCount ? "" : "disabled"} title="${showFamNotSeen ? "Hide unseen species" : "Show unseen species"}">${EYE_CLOSED} Unseen (${notSeenCount})</button>
+        </div>`;
       }
       if (items && items.length) {
         inner += `<ul class="ll-list">${items.map((b) => llRowHTML(b, multi, b.notSeen)).join("")}</ul>`;
+      } else if (!ll.starredOnly) {
+        inner += `<div class="ll-fam-empty fine">${!showFamSeen && !showFamNotSeen ? "Toggle Seen or Unseen above." : seenCount === 0 ? "No seen species yet — click Unseen above to browse." : "No species shown with current toggles."}</div>`;
       }
     }
     html += `<details class="ll-fam ${seenCount ? "" : "zero"} ${famStar ? "starred" : ""}" data-ll-fam="${esc(f.name)}" ${open ? "open" : ""}>
@@ -1313,16 +1318,6 @@ $("#lifelist").addEventListener("change", (e) => {
     const checked = $$("[data-ll-who]", $("#lifelist")).filter((c) => c.checked).map((c) => c.dataset.llWho);
     ll.selected = checked.length === party.length ? null : new Set(checked);
     render();
-  } else if (e.target.id === "llShowSeen") {
-    ll.showSeen = e.target.checked;
-    renderLifelistBody(llSelectedLists());
-  } else if (e.target.id === "llShowNotSeen") {
-    ll.showNotSeen = e.target.checked;
-    renderLifelistBody(llSelectedLists());
-  } else if (e.target.matches("[data-ll-fam-notseen]")) {
-    const fam = e.target.dataset.llFamNotseen;
-    if (e.target.checked) ll.famNotSeen.add(fam); else ll.famNotSeen.delete(fam);
-    renderLifelistBody(llSelectedLists());
   } else if (e.target.id === "llStarred") {
     ll.starredOnly = e.target.checked;
     renderLifelistBody(llSelectedLists());
@@ -1335,6 +1330,34 @@ $("#lifelist").addEventListener("input", (e) => {
   }
 });
 $("#lifelist").addEventListener("click", (e) => {
+  if (e.target.closest("#llShowSeen")) {
+    ll.showSeen = !ll.showSeen;
+    ll.famSeen.clear();
+    renderLifelistBody(llSelectedLists());
+    return;
+  }
+  if (e.target.closest("#llShowNotSeen")) {
+    ll.showNotSeen = !ll.showNotSeen;
+    ll.famNotSeen.clear();
+    renderLifelistBody(llSelectedLists());
+    return;
+  }
+  const famSeenBtn = e.target.closest("[data-ll-fam-seen]");
+  if (famSeenBtn && !famSeenBtn.disabled) {
+    const fam = famSeenBtn.dataset.llFamSeen;
+    const cur = ll.famSeen.has(fam) ? ll.famSeen.get(fam) : ll.showSeen;
+    ll.famSeen.set(fam, !cur);
+    renderLifelistBody(llSelectedLists());
+    return;
+  }
+  const famNotSeenBtn = e.target.closest("[data-ll-fam-notseen]");
+  if (famNotSeenBtn && !famNotSeenBtn.disabled) {
+    const fam = famNotSeenBtn.dataset.llFamNotseen;
+    const cur = ll.famNotSeen.has(fam) ? ll.famNotSeen.get(fam) : ll.showNotSeen;
+    ll.famNotSeen.set(fam, !cur);
+    renderLifelistBody(llSelectedLists());
+    return;
+  }
   const starFam = e.target.closest("[data-star-fam]");
   if (starFam) {
     e.preventDefault();
@@ -1396,12 +1419,15 @@ function render() {
     }
     renderParty();
     if (state.tab === "lifelist") renderLifelist();
+    if (state.tab === "hm-region") renderHmRegion();
     if (prefs.view === "checklist") renderChecklist();
     if (prefs.view === "heatmap") renderHeatmap();
   });
 }
 
 function setTab(tab) {
+  if (tab !== "hm-region" && state.tab !== "hm-region") hmReg.prevTab = tab;
+  else if (tab === "hm-region" && state.tab !== "hm-region") hmReg.prevTab = state.tab;
   state.tab = tab;
   $$(".tabs button").forEach((b) => b.classList.toggle("active", b.dataset.tab === tab));
   $("#tab-trip").hidden = tab !== "trip";
@@ -1409,10 +1435,12 @@ function setTab(tab) {
   $("#tab-whole").hidden = tab !== "whole";
   $("#tab-party").hidden = tab !== "party";
   $("#tab-lifelist").hidden = tab !== "lifelist";
-  $("#filters").hidden = tab === "trip" || tab === "party" || tab === "lifelist";
+  $("#tab-hm-region").hidden = tab !== "hm-region";
+  $("#filters").hidden = tab === "trip" || tab === "party" || tab === "lifelist" || tab === "hm-region";
   lastKeys.stop = lastKeys.whole = "";
   ll.shellKey = ll.bodyKey = "";
-  if (tab === "lifelist" && !ck.all && !ck.allLoading) loadAllTaxonomy();
+  hmReg.shellKey = hmReg.bodyKey = "";
+  if ((tab === "lifelist" || tab === "hm-region") && !ck.all && !ck.allLoading) loadAllTaxonomy();
   render();
 }
 $$(".tabs button").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
@@ -1424,6 +1452,8 @@ document.addEventListener("click", (e) => {
   if (nav) { stepStop(+nav.dataset.nav); return; }
   const star = e.target.closest("[data-star]");
   if (star) { e.preventDefault(); toggleStar(star.dataset.star); return; }
+  const hmList = e.target.closest("[data-hm-list]");
+  if (hmList) { e.preventDefault(); e.stopPropagation(); openHmRegionList(hmList.dataset.hmList); return; }
   const hsRun = e.target.closest("[data-hs-run]");
   if (hsRun) { const st = stopById(hsRun.dataset.hsRun); if (st) runHotspots(st); }
   if (e.target.closest("[data-import]")) { e.preventDefault(); $("#btnImportRoute").click(); }
@@ -2664,7 +2694,7 @@ async function loadAllTaxonomy() {
   ck.allLoading = false;
   showAddResults();
   if (state.trip.starFamilies && state.trip.starFamilies.length) hsVersion++;
-  if (state.tab === "lifelist" || prefs.view === "heatmap" || (state.trip.starFamilies && state.trip.starFamilies.length)) render();
+  if (state.tab === "lifelist" || state.tab === "hm-region" || prefs.view === "heatmap" || (state.trip.starFamilies && state.trip.starFamilies.length)) render();
 }
 function showAddResults() {
   const ul = $("#ckAddRes");
@@ -2730,6 +2760,7 @@ const hm = {
   adm1Geo: new Map(),        // iso3 -> GeoJSON
   adm1Regions: new Map(),    // countryCode -> [{code, name}]
   spplists: new Map(),       // regionCode -> string[]
+  spplistTs: new Map(),      // regionCode -> unix seconds cached
   centers: new Map(),        // regionCode -> [lat, lng] (fallback for unmatched polygons)
   featureLayers: new Map(),  // regionCode -> Leaflet layer
   level: "world",            // "world" | "country"
@@ -2915,15 +2946,20 @@ async function hmHydrateCache(codes) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ codes: need }),
     });
-    for (const [c, list] of Object.entries(res || {})) {
-      if (Array.isArray(list)) hm.spplists.set(c, list);
+    const lists = (res && res.lists) || res || {};
+    const ts = (res && res.timestamps) || {};
+    for (const [c, list] of Object.entries(lists)) {
+      if (Array.isArray(list)) {
+        hm.spplists.set(c, list);
+        if (ts[c]) hm.spplistTs.set(c, ts[c]);
+      }
     }
     hm.version++;
   } catch (e) { /* ignore cache hydration errors */ }
 }
 
-async function hmFetchRegions(codes) {
-  const todo = codes.filter((c) => !hm.spplists.has(c));
+async function hmFetchRegions(codes, { force = false } = {}) {
+  const todo = force ? codes.slice() : codes.filter((c) => !hm.spplists.has(c));
   if (!todo.length) { hm.loading = false; hm.version++; renderHeatmap(); return; }
   const myRun = ++hm.runId;
   hm.loading = true;
@@ -2933,12 +2969,14 @@ async function hmFetchRegions(codes) {
   hm.version++;
   renderHeatmap();
   let lastPaint = 0;
+  const suffix = force ? "?refresh=1" : "";
   for (const code of todo) {
     if (hm.runId !== myRun) return;
     try {
-      const list = await limiter(() => api(`/api/ebird/product/spplist/${encodeURIComponent(code)}`));
+      const list = await limiter(() => api(`/api/ebird/product/spplist/${encodeURIComponent(code)}${suffix}`));
       if (hm.runId !== myRun) return;
       hm.spplists.set(code, Array.isArray(list) ? list : []);
+      hm.spplistTs.set(code, Math.floor(Date.now() / 1000));
     } catch (e) {
       if (hm.runId !== myRun) return;
       if (e.status === 401 || e.status === 400 || e.status === 429) {
@@ -2948,7 +2986,7 @@ async function hmFetchRegions(codes) {
         renderHeatmap();
         return;
       }
-      hm.spplists.set(code, []);
+      if (!force) hm.spplists.set(code, []);
     }
     hm.done++;
     const now = Date.now();
@@ -3050,11 +3088,11 @@ async function openHmCountry(code, bounds = null) {
       if (gb) hm.map.fitBounds(gb, { padding: [24, 24], maxZoom: 7 });
     }
     if (list.length) {
-      await hmHydrateCache(list.map((r) => r.code));
+      await hmHydrateCache([code, ...list.map((r) => r.code)]);
       if (hm.runId !== myRun) return;
       hm.version++;
       renderHeatmap();
-      const missing = list.filter((r) => !hm.spplists.has(r.code)).map((r) => r.code);
+      const missing = [code, ...list.map((r) => r.code)].filter((c) => !hm.spplists.has(c));
       if (missing.length) hmFetchRegions(missing);
       const { unmatched } = hmMatchAdm1((geo && geo.features) || [], list, code);
       if (unmatched.length && unmatched.length <= 40) hmLoadFallbackCenters(unmatched, code);
@@ -3081,6 +3119,148 @@ function hmBackToWorld() {
   if (hm.map) hm.map.setView([20, 10], 2);
   renderHeatmap();
 }
+
+function hmPopupHTML(code, name, st) {
+  const countHTML = st
+    ? `<button type="button" class="link-btn hm-pop-lifers" data-hm-list="${esc(code)}" title="Show list in right panel">${st.lifers.toLocaleString()} ${hm.starredOnly ? "starred " : ""}${lifeOn() ? "possible lifers" : "species"} →</button> <span class="fine">of ${st.total.toLocaleString()}</span>`
+    : `<span class="fine">Not loaded yet</span>`;
+  return `<b>${esc(name)}</b><br>${countHTML}<br><a href="https://ebird.org/region/${encodeURIComponent(code)}" target="_blank" rel="noopener">Open on eBird ↗</a>`;
+}
+
+function hmRegionName(code) {
+  if (hm.countryMeta.has(code)) return hm.countryMeta.get(code).name;
+  for (const [cc, list] of hm.adm1Regions) {
+    const hit = list.find((r) => r.code === code);
+    if (hit) {
+      const cn = hm.countryMeta.get(cc)?.name;
+      return cn ? `${hit.name}, ${cn}` : hit.name;
+    }
+  }
+  return code;
+}
+
+function openHmRegionList(code) {
+  if (!code) return;
+  hmReg.code = code;
+  hmReg.name = hmRegionName(code);
+  hmReg.lifersOnly = lifeOn();
+  hmReg.starredOnly = hm.starredOnly;
+  hmReg.q = "";
+  hmReg.shellKey = hmReg.bodyKey = "";
+  setTab("hm-region");
+  $("#tab-hm-region").scrollTop = 0;
+}
+
+function renderHmRegion() {
+  const box = $("#hmRegion");
+  if (!box) return;
+  if (!hmReg.code) {
+    box.innerHTML = `<div class="empty">Click a region's lifer count on the Heatmap to view its species here.</div>`;
+    return;
+  }
+  const hasList = hm.spplists.has(hmReg.code);
+  const taxReady = !!ck.all;
+  const shellKey = hmReg.code + "|" + (hasList ? 1 : 0) + "|" + (taxReady ? 1 : 0) + "|" + (lifeOn() ? 1 : 0);
+  if (shellKey !== hmReg.shellKey) {
+    hmReg.shellKey = shellKey;
+    hmReg.bodyKey = "";
+    let html = `<div class="hm-reg-top">
+      <button type="button" class="ghost small" id="hmRegBack">← Back</button>
+      <a class="fine" style="margin:0" href="https://ebird.org/region/${encodeURIComponent(hmReg.code)}" target="_blank" rel="noopener">Open on eBird ↗</a>
+    </div>
+    <div class="sum"><h2>${esc(hmReg.name)}</h2></div>`;
+    if (!taxReady || !hasList) {
+      html += `<div class="loading-box">${!taxReady ? "Loading eBird species list…" : "Loading region species…"}</div>`;
+      box.innerHTML = html;
+      return;
+    }
+    html += `<div id="hmRegSum"></div>
+      <div class="hm-reg-filters">
+        ${lifeOn() ? `<label class="toggle"><input type="checkbox" id="hmRegLifers" ${hmReg.lifersOnly ? "checked" : ""}> Lifers only</label>` : ""}
+        <label class="toggle starred-toggle"><input type="checkbox" id="hmRegStarred" ${hmReg.starredOnly ? "checked" : ""}> ★ Starred only</label>
+        <input id="hmRegSearch" type="search" placeholder="Find a bird or family…" value="${esc(hmReg.q)}" aria-label="Find a bird or family">
+      </div>
+      <div id="hmRegList"></div>`;
+    box.innerHTML = html;
+  }
+  if (hasList && taxReady) renderHmRegionList();
+}
+
+function renderHmRegionList() {
+  const sumEl = $("#hmRegSum");
+  const listEl = $("#hmRegList");
+  if (!sumEl || !listEl) return;
+  const bodyKey = JSON.stringify([
+    hmReg.code, hmReg.lifersOnly, hmReg.starredOnly, hmReg.q,
+    lifeKey(), state.trip.stars, state.trip.starFamilies,
+    hm.spplists.get(hmReg.code)?.length || 0,
+  ]);
+  if (bodyKey === hmReg.bodyKey) return;
+  hmReg.bodyKey = bodyKey;
+  const idx = llTaxIndex();
+  const raw = hm.spplists.get(hmReg.code) || [];
+  const allSp = [];
+  for (const code of raw) {
+    const t = idx.byCode.get(code);
+    if (t) allSp.push({ code: t.speciesCode, com: t.comName, sci: t.sciName, order: t.taxonOrder ?? 1e9, fam: t.familyComName || "Other" });
+  }
+  allSp.sort((a, b) => a.order - b.order || a.com.localeCompare(b.com));
+  const liferList = lifeOn() ? allSp.filter(isLifer) : allSp;
+  const starredN = allSp.filter(isStarred).length;
+  sumEl.innerHTML = (lifeOn()
+    ? `<p class="big"><b>${liferList.length.toLocaleString()}</b>possible lifer${liferList.length === 1 ? "" : "s"}${liferWho()} <span class="ll-fam-tot">of ${allSp.length.toLocaleString()} all-time${starredN ? ` · <span class="ll-star-note">★ ${starredN} starred</span>` : ""}</span></p>` + perPersonHTML(allSp)
+    : `<p class="big plain"><b>${allSp.length.toLocaleString()}</b>species recorded all-time${starredN ? ` <span class="ll-fam-tot">· <span class="ll-star-note">★ ${starredN} starred</span></span>` : ""}</p>`);
+  const q = hmReg.q.toLowerCase();
+  let shown = allSp;
+  if (lifeOn() && hmReg.lifersOnly) shown = shown.filter(isLifer);
+  if (hmReg.starredOnly) shown = shown.filter(isStarred);
+  if (q) {
+    shown = shown.filter((s) =>
+      s.com.toLowerCase().includes(q) || s.sci.toLowerCase().includes(q) || s.fam.toLowerCase().includes(q));
+  }
+  if (!shown.length) {
+    listEl.innerHTML = `<div class="empty">No birds match these filters.</div>`;
+    return;
+  }
+  const byFam = new Map();
+  for (const s of shown) {
+    let arr = byFam.get(s.fam);
+    if (!arr) { arr = []; byFam.set(s.fam, arr); }
+    arr.push(s);
+  }
+  let html = "";
+  for (const [fam, birds] of byFam) {
+    const famStar = isFamilyStarred(fam);
+    html += `<div class="hm-reg-fam ${famStar ? "starred" : ""}">
+      <span>${esc(fam)}</span>
+      <span class="hm-reg-fam-r"><span>${birds.length}</span><button type="button" class="star-btn ${famStar ? "on" : ""}" data-star-fam="${esc(fam)}" title="${famStar ? "Remove family from targets" : "Star family to prioritize as targets"}" aria-pressed="${famStar}">${famStar ? "★" : "☆"}</button></span>
+    </div>
+    <ul class="hm-reg-list">${birds.map((s) => {
+      const direct = isDirectlyStarred(s);
+      const byF = !direct && isStarredByFamily(s);
+      const on = direct || byF;
+      const tip = direct ? "Remove from targets" : byF ? `Target via starred family (${fam}). Click to also star this species.` : "Star as a target";
+      return `<li class="${isLifer(s) ? "lifer" : ""} ${on ? "starred" : ""}">
+        <button type="button" class="star-btn ${on ? "on" : ""} ${byF ? "via-fam" : ""}" data-star="${esc(s.code)}" title="${esc(tip)}" aria-pressed="${on}">${on ? "★" : "☆"}</button>
+        <div><a href="https://ebird.org/species/${encodeURIComponent(s.code)}" target="_blank" rel="noopener">${esc(s.com)}</a>${liferTagHTML(s)}<div class="sci">${esc(s.sci)}</div></div>
+      </li>`;
+    }).join("")}</ul>`;
+  }
+  listEl.innerHTML = html;
+}
+
+$("#hmRegion").addEventListener("click", (e) => {
+  if (e.target.closest("#hmRegBack")) { setTab(hmReg.prevTab || "trip"); return; }
+  const starFam = e.target.closest("[data-star-fam]");
+  if (starFam) { e.preventDefault(); toggleStarFamily(starFam.dataset.starFam); }
+});
+$("#hmRegion").addEventListener("change", (e) => {
+  if (e.target.id === "hmRegLifers") { hmReg.lifersOnly = e.target.checked; renderHmRegionList(); }
+  if (e.target.id === "hmRegStarred") { hmReg.starredOnly = e.target.checked; renderHmRegionList(); }
+});
+$("#hmRegion").addEventListener("input", (e) => {
+  if (e.target.id === "hmRegSearch") { hmReg.q = e.target.value.trim(); renderHmRegionList(); }
+});
 
 function hmTooltipHTML(name, st, clickable) {
   if (!st) {
@@ -3114,6 +3294,16 @@ function renderHeatmap() {
   $("#hmTitle").textContent = isCountry ? hm.country.name : "World";
   $("#hmMode").value = hm.mode;
   $("#hmStarred").checked = hm.starredOnly;
+  const ccBtn = $("#hmCountryCount");
+  if (ccBtn) {
+    const cst = isCountry ? hmStats(hm.country.code) : null;
+    ccBtn.hidden = !cst;
+    if (cst) {
+      ccBtn.dataset.hmList = hm.country.code;
+      ccBtn.textContent = `${cst.lifers.toLocaleString()} ${hm.starredOnly ? "starred " : ""}${lifeOn() ? "lifers" : "species"}`;
+      ccBtn.title = `Show ${hm.country.name}'s ${lifeOn() ? "lifers" : "species"} list in the right panel`;
+    }
+  }
 
   // Determine the active regions & GeoJSON for the current level
   const regionList = isCountry
@@ -3127,6 +3317,7 @@ function renderHeatmap() {
 
   // Bar controls & status
   const loadBtn = $("#hmLoad");
+  const refreshBtn = $("#hmRefresh");
   const stopBtn = $("#hmStop");
   const statusEl = $("#hmStatus");
   const progEl = $("#hmProgress");
@@ -3135,6 +3326,15 @@ function renderHeatmap() {
   if (hm.loading && hm.total) {
     $("i", progEl).style.width = Math.max(3, Math.round((hm.done / hm.total) * 100)) + "%";
   }
+
+  let oldestTs = Infinity;
+  for (const c of loadedCodes) {
+    const ts = hm.spplistTs.get(c);
+    if (ts && ts < oldestTs) oldestTs = ts;
+  }
+  const cacheDate = isFinite(oldestTs)
+    ? new Date(oldestTs * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })
+    : "";
 
   if (hm.error) {
     statusEl.className = "hm-status err";
@@ -3147,7 +3347,7 @@ function renderHeatmap() {
     statusEl.textContent = "Loading world map…";
   } else if (hm.loading) {
     statusEl.className = "hm-status";
-    statusEl.textContent = `Loading ${hm.done} of ${hm.total} ${isCountry ? "states/provinces" : "countries"}…`;
+    statusEl.textContent = `Fetching ${hm.done} of ${hm.total} ${isCountry ? "states/provinces" : "countries"}…`;
   } else if (isCountry && !hm.adm1Regions.has(hm.country.code)) {
     statusEl.className = "hm-status";
     statusEl.textContent = `Loading regions for ${hm.country.name}…`;
@@ -3156,18 +3356,22 @@ function renderHeatmap() {
     statusEl.textContent = "No states/provinces on eBird — showing country total.";
   } else if (loadedCodes.length) {
     statusEl.className = "hm-status";
-    statusEl.textContent = `${loadedCodes.length} of ${activeCodes.length} ${isCountry ? "regions" : "countries"} loaded (cached 30 days).${!isCountry ? " Click any country to zoom into states." : ""}`;
+    const countTxt = missingCount
+      ? `${loadedCodes.length} of ${activeCodes.length} ${isCountry ? "regions" : "countries"} cached locally`
+      : `${loadedCodes.length} ${isCountry ? "regions" : "countries"} cached locally`;
+    statusEl.textContent = `${countTxt}${cacheDate ? ` (since ${cacheDate})` : ""}.${!isCountry ? " Click any country for states." : ""}`;
   } else {
     statusEl.className = "hm-status";
-    statusEl.textContent = isCountry ? "" : "Click Load heatmap to fetch country species lists (saved 30 days), or click any country to view its states.";
+    statusEl.textContent = isCountry ? "" : "Click Load world to cache country species lists locally, or click any country to view its states.";
   }
 
   loadBtn.hidden = hm.loading || !hm.worldGeo || !missingCount || (isCountry && !hm.adm1Regions.has(hm.country.code));
   if (!loadBtn.hidden) {
     loadBtn.textContent = loadedCodes.length
-      ? `Resume (${missingCount} left)`
+      ? `Load missing (${missingCount})`
       : `Load ${isCountry ? "states" : "world"} (${missingCount})`;
   }
+  refreshBtn.hidden = hm.loading || !hm.worldGeo || !loadedCodes.length || (isCountry && !hm.adm1Regions.has(hm.country.code));
 
   // Compute stats & max for color scaling
   const statsByCode = new Map();
@@ -3231,7 +3435,7 @@ function renderHeatmap() {
         if (reg) hm.featureLayers.set(reg.code, layer);
         layer.bindTooltip(hmTooltipHTML(label, st, false), { sticky: true, className: "hm-tip" });
         if (reg) {
-          layer.bindPopup(`<b>${esc(reg.name)}</b><br>${st ? `${st.lifers.toLocaleString()} ${hm.starredOnly ? "starred " : ""}${lifeOn() ? "lifers" : "species"} of ${st.total.toLocaleString()}` : "Not loaded yet"}<br><a href="https://ebird.org/region/${encodeURIComponent(reg.code)}" target="_blank" rel="noopener">Open on eBird ↗</a>`);
+          layer.bindPopup(hmPopupHTML(reg.code, reg.name, st));
         }
         layer.on("mouseover", () => layer.setStyle({ weight: 2.2, color: "#26302a", fillOpacity: st ? 0.92 : 0.6 }));
         layer.on("mouseout", () => layer.setStyle({ weight: 1, color: st ? "#5c5340" : "#a8a18e", fillOpacity: st ? 0.8 : 0.4 }));
@@ -3252,7 +3456,7 @@ function renderHeatmap() {
         });
         hm.featureLayers.set(r.code, m);
         m.bindTooltip(hmTooltipHTML(r.name, st, false), { className: "hm-tip" });
-        m.bindPopup(`<b>${esc(r.name)}</b><br>${st ? `${st.lifers.toLocaleString()} ${lifeOn() ? "lifers" : "species"} of ${st.total.toLocaleString()}` : "Not loaded yet"}<br><a href="https://ebird.org/region/${encodeURIComponent(r.code)}" target="_blank" rel="noopener">Open on eBird ↗</a>`);
+        m.bindPopup(hmPopupHTML(r.code, r.name, st));
         m.addTo(hm.markerLayer);
       }
     } else if (hm.worldGeo) {
@@ -3261,9 +3465,11 @@ function renderHeatmap() {
       if (cf) {
         const st = !regionList.length ? statsByCode.get(hm.country.code) : null;
         const v = st ? (hm.mode === "pct" ? st.pct : st.lifers) : null;
-        L.geoJSON(cf, {
+        const cl = L.geoJSON(cf, {
           style: { fillColor: hmColor(v, maxVal), fillOpacity: st ? 0.78 : 0.25, color: "#5c5340", weight: 1.5 },
-        }).bindTooltip(hmTooltipHTML(hm.country.name, st, false), { sticky: true, className: "hm-tip" }).addTo(hm.polyLayer);
+        }).bindTooltip(hmTooltipHTML(hm.country.name, st, false), { sticky: true, className: "hm-tip" });
+        if (st) cl.bindPopup(hmPopupHTML(hm.country.code, hm.country.name, st));
+        cl.addTo(hm.polyLayer);
       }
       for (const r of regionList) {
         const pt = hm.centers.get(r.code);
@@ -3275,7 +3481,7 @@ function renderHeatmap() {
         });
         hm.featureLayers.set(r.code, m);
         m.bindTooltip(hmTooltipHTML(r.name, st, false), { className: "hm-tip" });
-        m.bindPopup(`<b>${esc(r.name)}</b><br>${st ? `${st.lifers.toLocaleString()} ${lifeOn() ? "lifers" : "species"} of ${st.total.toLocaleString()}` : "Not loaded yet"}<br><a href="https://ebird.org/region/${encodeURIComponent(r.code)}" target="_blank" rel="noopener">Open on eBird ↗</a>`);
+        m.bindPopup(hmPopupHTML(r.code, r.name, st));
         m.addTo(hm.markerLayer);
       }
     }
@@ -3313,9 +3519,9 @@ function renderHeatmap() {
     ranked.sort((a, b) => b.val - a.val || b.st.lifers - a.st.lifers || a.name.localeCompare(b.name));
     const shown = ranked.slice(0, 15);
     topEl.innerHTML = `<div class="hm-top-h" data-hm-top-toggle><span>Top ${isCountry ? "regions" : "countries"}</span><span>${hm.topOpen ? "▾" : "▸"}</span></div>` +
-      (hm.topOpen ? `<ol class="hm-top-list">${shown.length ? shown.map((x) => `<li data-hm-drill="${esc(x.code)}" title="${esc(x.name)}: ${x.st.lifers.toLocaleString()} of ${x.st.total.toLocaleString()}">
-        <span class="hm-top-name">${esc(x.name)}</span>
-        <span class="hm-top-val">${hm.mode === "pct" ? pct(x.st.pct) : x.st.lifers.toLocaleString()}</span>
+      (hm.topOpen ? `<ol class="hm-top-list">${shown.length ? shown.map((x) => `<li title="${esc(x.name)}: ${x.st.lifers.toLocaleString()} of ${x.st.total.toLocaleString()}">
+        <span class="hm-top-name" data-hm-drill="${esc(x.code)}" title="${isCountry ? "Zoom to region" : "Open states / provinces"}">${esc(x.name)}</span>
+        <button type="button" class="hm-top-val" data-hm-list="${esc(x.code)}" title="Show possible lifers in right panel">${hm.mode === "pct" ? pct(x.st.pct) : x.st.lifers.toLocaleString()}</button>
       </li>`).join("") : `<li class="fine" style="padding:6px 10px">No matches</li>`}</ol>` : "");
   } else {
     topEl.hidden = true;
@@ -3327,9 +3533,27 @@ $("#hmLoad").addEventListener("click", () => {
   const isCountry = hm.level === "country" && hm.country;
   const regs = isCountry ? (hm.adm1Regions.get(hm.country.code) || []) : null;
   const codes = isCountry
-    ? (regs.length ? regs.map((r) => r.code) : [hm.country.code])
+    ? (regs.length ? [hm.country.code, ...regs.map((r) => r.code)] : [hm.country.code])
     : Array.from(hm.countryMeta.keys());
   hmFetchRegions(codes);
+});
+$("#hmRefresh").addEventListener("click", async () => {
+  const isCountry = hm.level === "country" && hm.country;
+  if (isCountry) {
+    const cc = hm.country.code;
+    try {
+      const freshRegs = await api(`/api/ebird/ref/region/list/subnational1/${encodeURIComponent(cc)}?refresh=1`);
+      if (Array.isArray(freshRegs)) hm.adm1Regions.set(cc, freshRegs);
+    } catch (e) { /* keep existing region list */ }
+    const regs = hm.adm1Regions.get(cc) || [];
+    const codes = regs.length ? [cc, ...regs.map((r) => r.code)] : [cc];
+    if (codes.length > 50 && !confirm(`Re-fetch all ${codes.length} regions for ${hm.country.name} from eBird to update your local cache?`)) return;
+    hmFetchRegions(codes, { force: true });
+  } else {
+    const codes = Array.from(hm.countryMeta.keys());
+    if (!confirm(`Re-fetch all ${codes.length} countries from eBird to update your local cache? (Takes about 1–2 minutes.)`)) return;
+    hmFetchRegions(codes, { force: true });
+  }
 });
 $("#hmStop").addEventListener("click", () => {
   hm.runId++;

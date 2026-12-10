@@ -115,19 +115,26 @@ def cache_ttl(path):
             return 86400
         # Old checklists rarely change; recent days still fill in.
         return None if (dt.date.today() - day).days > 60 else 86400
-    if path.startswith("ref/") or path.startswith("product/spplist/"):
+    if path.startswith("product/spplist/"):
+        loc = path.rsplit("/", 1)[-1]
+        # Hotspots (L12345) refresh after 30 days; countries/states are kept locally until refreshed.
+        return 30 * 86400 if re.match(r"^L\d+$", loc) else None
+    if path.startswith("ref/region/list/") or path.startswith("ref/region/info/"):
+        return None
+    if path.startswith("ref/"):
         return 30 * 86400
     return 3600  # recent observations
 
 
-def cache_get(key, ttl):
+def cache_get(key, ttl, with_ts=False):
     p = os.path.join(CACHE, hashlib.sha1(key.encode()).hexdigest() + ".json")
     entry = read_json(p, None)
     if not entry:
-        return None
-    if ttl is not None and time.time() - entry.get("ts", 0) > ttl:
-        return None
-    return entry.get("body")
+        return (None, None) if with_ts else None
+    ts = entry.get("ts", 0)
+    if ttl is not None and time.time() - ts > ttl:
+        return (None, None) if with_ts else None
+    return (entry.get("body"), ts) if with_ts else entry.get("body")
 
 
 def cache_put(key, body):
@@ -189,14 +196,15 @@ def fetch(url, headers, tries=3, timeout=30, data=None):
     raise UpstreamError(503, "Service unavailable.")
 
 
-def ebird_get(path, query):
+def ebird_get(path, query, force=False):
     """Fetch eBird path (e.g. 'data/obs/US-NY-109/historic/2023/5/14')."""
     qs = urllib.parse.urlencode(sorted(query.items()))
     key = "ebird:" + path + "?" + qs
     ttl = cache_ttl(path)
-    hit = cache_get(key, ttl)
-    if hit is not None:
-        return hit
+    if not force:
+        hit = cache_get(key, ttl)
+        if hit is not None:
+            return hit
     if MOCK:
         import mock_ebird
         body = mock_ebird.answer(path, query)
@@ -455,14 +463,17 @@ def boundaries_adm1(iso3):
 
 def cached_spplists(codes):
     """Return any already-cached eBird region species lists in one shot (no network calls)."""
-    out = {}
-    ttl = cache_ttl("product/spplist/X")
+    lists = {}
+    timestamps = {}
     for c in (codes or [])[:600]:
         if isinstance(c, str) and SPPLIST_CODE_RE.match(c):
-            hit = cache_get("ebird:product/spplist/" + c + "?", ttl)
+            ttl = cache_ttl("product/spplist/" + c)
+            hit, ts = cache_get("ebird:product/spplist/" + c + "?", ttl, with_ts=True)
             if isinstance(hit, list):
-                out[c] = hit
-    return out
+                lists[c] = hit
+                if ts:
+                    timestamps[c] = int(ts)
+    return {"lists": lists, "timestamps": timestamps}
 
 
 # ---------------------------------------------------------------- life list
@@ -879,7 +890,8 @@ class Handler(SimpleHTTPRequestHandler):
                 sub = path[len("/api/ebird/"):]
                 if ".." in sub or not re.match(r"^(data/obs|ref/hotspot|ref/region|ref/taxonomy|product/spplist)/[A-Za-z0-9/_\-.]*$", sub):
                     return self.error_json(400, "Not an allowed eBird path.")
-                return self.send_json(ebird_get(sub, q))
+                force = q.pop("refresh", "") == "1"
+                return self.send_json(ebird_get(sub, q, force=force))
             if path == "/api/geocode":
                 if not q.get("q", "").strip():
                     return self.send_json([])
