@@ -3,6 +3,10 @@
 All notable changes to Peregrine are documented here.
 Versioning follows [Semantic Versioning](https://semver.org/): `MAJOR.MINOR.PATCH`.
 
+## [1.4.1] - 2026-12-09
+### Changed
+- Moved per-family Lifelist Seen / Unseen toggles into compact icon-only eye buttons right next to each family's species count (shown only when that family is expanded), keeping the labeled **Seen** / **Unseen** buttons at the top.
+
 ## [1.4.0] - 2026-12-09
 ### Changed
 - Country and state/province eBird species lists (`product/spplist/`) and region metadata (`ref/region/list/`, `ref/region/info/`) are now cached persistently on disk so they don't repeatedly re-ping eBird; uncached regions still pull locally on demand.

@@ -1251,22 +1251,21 @@ function renderLifelistBody(selected) {
     const open = (q && items && items.length > 0) || (ll.starredOnly && hasDirectStar) || ll.open.has(f.name);
     let inner = "";
     if (open) {
-      if (!ll.starredOnly) {
-        inner += `<div class="ll-fam-bar">
-          <button type="button" class="ll-eye-btn small ${showFamSeen ? "on" : ""}" data-ll-fam-seen="${esc(f.name)}" aria-pressed="${showFamSeen}" ${seenCount ? "" : "disabled"} title="${showFamSeen ? "Hide seen species" : "Show seen species"}">${EYE_OPEN} Seen (${seenCount})</button>
-          <button type="button" class="ll-eye-btn small ${showFamNotSeen ? "on" : ""}" data-ll-fam-notseen="${esc(f.name)}" aria-pressed="${showFamNotSeen}" ${notSeenCount ? "" : "disabled"} title="${showFamNotSeen ? "Hide unseen species" : "Show unseen species"}">${EYE_CLOSED} Unseen (${notSeenCount})</button>
-        </div>`;
-      }
       if (items && items.length) {
         inner += `<ul class="ll-list">${items.map((b) => llRowHTML(b, multi, b.notSeen)).join("")}</ul>`;
       } else if (!ll.starredOnly) {
-        inner += `<div class="ll-fam-empty fine">${!showFamSeen && !showFamNotSeen ? "Toggle Seen or Unseen above." : seenCount === 0 ? "No seen species yet — click Unseen above to browse." : "No species shown with current toggles."}</div>`;
+        inner += `<div class="ll-fam-empty fine">${!showFamSeen && !showFamNotSeen ? "Toggle the eye icons above to show species." : seenCount === 0 ? "No seen species yet — click the closed-eye icon above to show unseen." : "No species shown with current toggles."}</div>`;
       }
     }
+    const famEyes = open && !ll.starredOnly
+      ? `<button type="button" class="ll-eye-btn icon-only ${showFamSeen ? "on" : ""}" data-ll-fam-seen="${esc(f.name)}" aria-pressed="${showFamSeen}" ${seenCount ? "" : `aria-disabled="true"`} title="${showFamSeen ? "Hide" : "Show"} seen (${seenCount})">${EYE_OPEN}</button>` +
+        `<button type="button" class="ll-eye-btn icon-only ${showFamNotSeen ? "on" : ""}" data-ll-fam-notseen="${esc(f.name)}" aria-pressed="${showFamNotSeen}" ${notSeenCount ? "" : `aria-disabled="true"`} title="${showFamNotSeen ? "Hide" : "Show"} unseen (${notSeenCount})">${EYE_CLOSED}</button>`
+      : "";
     html += `<details class="ll-fam ${seenCount ? "" : "zero"} ${famStar ? "starred" : ""}" data-ll-fam="${esc(f.name)}" ${open ? "open" : ""}>
       <summary class="ll-fam-h">
         <span class="ll-fam-name">${esc(f.name)}</span>
         <span class="ll-fam-right">
+          ${famEyes}
           <span class="ll-fam-cnt">${seenCount} / ${f.total}</span>
           <button type="button" class="star-btn ${famStar ? "on" : ""}" data-star-fam="${esc(f.name)}" title="${famStar ? "Remove family from targets" : "Star family to prioritize as targets"}" aria-pressed="${famStar}">${famStar ? "★" : "☆"}</button>
         </span>
@@ -1343,7 +1342,10 @@ $("#lifelist").addEventListener("click", (e) => {
     return;
   }
   const famSeenBtn = e.target.closest("[data-ll-fam-seen]");
-  if (famSeenBtn && !famSeenBtn.disabled) {
+  if (famSeenBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (famSeenBtn.getAttribute("aria-disabled") === "true") return;
     const fam = famSeenBtn.dataset.llFamSeen;
     const cur = ll.famSeen.has(fam) ? ll.famSeen.get(fam) : ll.showSeen;
     ll.famSeen.set(fam, !cur);
@@ -1351,7 +1353,10 @@ $("#lifelist").addEventListener("click", (e) => {
     return;
   }
   const famNotSeenBtn = e.target.closest("[data-ll-fam-notseen]");
-  if (famNotSeenBtn && !famNotSeenBtn.disabled) {
+  if (famNotSeenBtn) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (famNotSeenBtn.getAttribute("aria-disabled") === "true") return;
     const fam = famNotSeenBtn.dataset.llFamNotseen;
     const cur = ll.famNotSeen.has(fam) ? ll.famNotSeen.get(fam) : ll.showNotSeen;
     ll.famNotSeen.set(fam, !cur);
