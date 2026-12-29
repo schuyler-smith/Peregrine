@@ -1003,7 +1003,8 @@ document.addEventListener("click", (e) => {
 const EYE_OPEN = `<svg class="ll-eye-ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M1.5 10s3.2-5.5 8.5-5.5S18.5 10 18.5 10s-3.2 5.5-8.5 5.5S1.5 10 1.5 10Z" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><circle cx="10" cy="10" r="2.6" fill="currentColor"/></svg>`;
 const EYE_CLOSED = `<svg class="ll-eye-ico" viewBox="0 0 20 20" aria-hidden="true"><path d="M2 8.5c2 3.2 4.8 4.8 8 4.8s6-1.6 8-4.8" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/><path d="M4.5 11.4 3 13.8M8 13l-.7 2.6M12 13l.7 2.6M15.5 11.4 17 13.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>`;
 const ll = { selected: null, q: "", showSeen: true, showNotSeen: false, famSeen: new Map(), famNotSeen: new Map(), starredOnly: false, open: new Set(), shellKey: "", bodyKey: "" };
-const hmReg = { code: "", name: "", prevTab: "trip", lifersOnly: true, starredOnly: false, q: "", shellKey: "", bodyKey: "" };
+const hmReg = { code: "", name: "", prevTab: "trip", lifersOnly: true, starredOnly: false, minDays: 1, q: "", shellKey: "", bodyKey: "" };
+const hmRegFreq = new Map(); // regionCode -> {status, done, total, withData, failed, counts, note, error, version}
 let llTaxCache = null;
 
 function llTaxIndex() {
@@ -3150,10 +3151,89 @@ function openHmRegionList(code) {
   hmReg.name = hmRegionName(code);
   hmReg.lifersOnly = lifeOn();
   hmReg.starredOnly = hm.starredOnly;
+  hmReg.minDays = 1;
   hmReg.q = "";
   hmReg.shellKey = hmReg.bodyKey = "";
   setTab("hm-region");
   $("#tab-hm-region").scrollTop = 0;
+}
+
+/** 24 sample dates: the 15th of each month over 2 full years, ending >60 days ago so eBird caches them permanently. */
+function hmRegSampleDays() {
+  const now = new Date();
+  const days = [];
+  for (let i = 0; i < 24; i++) {
+    days.push(new Date(now.getFullYear(), now.getMonth() - 3 - i, 15));
+  }
+  return days;
+}
+
+async function loadHmRegionFreq(code) {
+  if (!code) return;
+  const prev = hmRegFreq.get(code);
+  if (prev && prev.status === "loading") return;
+  const days = hmRegSampleDays();
+  const st = { status: "loading", done: 0, total: days.length, withData: 0, failed: 0, counts: new Map(), note: "", error: "", version: 0 };
+  hmRegFreq.set(code, st);
+  const bump = () => {
+    st.version++;
+    if (hmReg.code === code) renderHmRegionList();
+  };
+  bump();
+
+  let authError = null;
+  let loaded = 0;
+  let failedDays = [];
+  const fetchDay = (d) => limiter(async () => {
+    if (hmRegFreq.get(code) !== st || authError) return;
+    try {
+      const obs = await api(`/api/ebird/data/obs/${encodeURIComponent(code)}/historic/${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}?cat=species&detail=simple`);
+      if (Array.isArray(obs) && obs.length) {
+        st.withData++;
+        const seenToday = new Set();
+        for (const o of obs) {
+          if (!o.speciesCode || seenToday.has(o.speciesCode)) continue;
+          seenToday.add(o.speciesCode);
+          st.counts.set(o.speciesCode, (st.counts.get(o.speciesCode) || 0) + 1);
+        }
+      }
+      loaded++;
+    } catch (e) {
+      if (e.status === 401 || e.status === 400) authError = e;
+      failedDays.push(d);
+    } finally {
+      st.done = Math.min(st.total, loaded + failedDays.length);
+      bump();
+    }
+  });
+
+  await Promise.all(days.map(fetchDay));
+  if (hmRegFreq.get(code) !== st) return;
+  if (!authError && failedDays.length) {
+    const retry = failedDays;
+    failedDays = [];
+    st.note = `eBird is busy. Retrying ${retry.length} day${retry.length === 1 ? "" : "s"} in 6s…`;
+    st.done = loaded;
+    bump();
+    await new Promise((ok) => setTimeout(ok, 6000));
+    if (hmRegFreq.get(code) !== st) return;
+    st.note = "";
+    await Promise.all(retry.map(fetchDay));
+    if (hmRegFreq.get(code) !== st) return;
+  }
+  st.note = "";
+  st.failed = failedDays.length;
+  if (authError) {
+    st.status = "error";
+    st.error = authError.message || "Couldn't load sample days from eBird.";
+  } else if (loaded < days.length * 0.5) {
+    st.status = "error";
+    st.error = `eBird is limiting requests right now (loaded ${loaded} of ${days.length} sample days). Wait a moment and try again.`;
+  } else {
+    st.status = "done";
+    if (hmReg.code === code && st.withData > 0 && hmReg.minDays === 0) hmReg.minDays = 1;
+  }
+  bump();
 }
 
 function renderHmRegion() {
@@ -3180,6 +3260,7 @@ function renderHmRegion() {
       return;
     }
     html += `<div id="hmRegSum"></div>
+      <div id="hmRegFreq"></div>
       <div class="hm-reg-filters">
         ${lifeOn() ? `<label class="toggle"><input type="checkbox" id="hmRegLifers" ${hmReg.lifersOnly ? "checked" : ""}> Lifers only</label>` : ""}
         <label class="toggle starred-toggle"><input type="checkbox" id="hmRegStarred" ${hmReg.starredOnly ? "checked" : ""}> ★ Starred only</label>
@@ -3193,12 +3274,15 @@ function renderHmRegion() {
 
 function renderHmRegionList() {
   const sumEl = $("#hmRegSum");
+  const freqEl = $("#hmRegFreq");
   const listEl = $("#hmRegList");
   if (!sumEl || !listEl) return;
+  const freq = hmRegFreq.get(hmReg.code) || null;
   const bodyKey = JSON.stringify([
-    hmReg.code, hmReg.lifersOnly, hmReg.starredOnly, hmReg.q,
+    hmReg.code, hmReg.lifersOnly, hmReg.starredOnly, hmReg.minDays, hmReg.q,
     lifeKey(), state.trip.stars, state.trip.starFamilies,
     hm.spplists.get(hmReg.code)?.length || 0,
+    freq ? [freq.status, freq.done, freq.withData, freq.failed, freq.note, freq.error, freq.version] : null,
   ]);
   if (bodyKey === hmReg.bodyKey) return;
   hmReg.bodyKey = bodyKey;
@@ -3210,13 +3294,58 @@ function renderHmRegionList() {
     if (t) allSp.push({ code: t.speciesCode, com: t.comName, sci: t.sciName, order: t.taxonOrder ?? 1e9, fam: t.familyComName || "Other" });
   }
   allSp.sort((a, b) => a.order - b.order || a.com.localeCompare(b.com));
-  const liferList = lifeOn() ? allSp.filter(isLifer) : allSp;
-  const starredN = allSp.filter(isStarred).length;
+
+  const hasFreq = !!(freq && freq.status === "done" && freq.withData > 0);
+  const filteringVagrants = hasFreq && hmReg.minDays > 0;
+  const baseSp = filteringVagrants ? allSp.filter((s) => (freq.counts.get(s.code) || 0) >= hmReg.minDays) : allSp;
+  const hiddenVagrants = allSp.length - baseSp.length;
+
+  const liferList = lifeOn() ? baseSp.filter(isLifer) : baseSp;
+  const starredN = baseSp.filter(isStarred).length;
+  const scopeWord = filteringVagrants ? "regular" : "all-time";
+  const hiddenNote = filteringVagrants && hiddenVagrants > 0 ? ` · ${hiddenVagrants.toLocaleString()} vagrant/unrecorded hidden` : "";
   sumEl.innerHTML = (lifeOn()
-    ? `<p class="big"><b>${liferList.length.toLocaleString()}</b>possible lifer${liferList.length === 1 ? "" : "s"}${liferWho()} <span class="ll-fam-tot">of ${allSp.length.toLocaleString()} all-time${starredN ? ` · <span class="ll-star-note">★ ${starredN} starred</span>` : ""}</span></p>` + perPersonHTML(allSp)
-    : `<p class="big plain"><b>${allSp.length.toLocaleString()}</b>species recorded all-time${starredN ? ` <span class="ll-fam-tot">· <span class="ll-star-note">★ ${starredN} starred</span></span>` : ""}</p>`);
+    ? `<p class="big"><b>${liferList.length.toLocaleString()}</b>possible lifer${liferList.length === 1 ? "" : "s"}${liferWho()} <span class="ll-fam-tot">of ${baseSp.length.toLocaleString()} ${scopeWord}${hiddenNote}${starredN ? ` · <span class="ll-star-note">★ ${starredN} starred</span>` : ""}</span></p>` + perPersonHTML(baseSp)
+    : `<p class="big plain"><b>${baseSp.length.toLocaleString()}</b>${scopeWord} species${hiddenNote ? ` <span class="ll-fam-tot">(${hiddenVagrants.toLocaleString()} vagrant/unrecorded hidden)</span>` : ""}${starredN ? ` <span class="ll-fam-tot">· <span class="ll-star-note">★ ${starredN} starred</span></span>` : ""}</p>`);
+
+  if (freqEl) {
+    if (!freq) {
+      freqEl.innerHTML = `<div class="hm-reg-freq">
+        <div class="hm-reg-freq-row">
+          <button type="button" class="ghost small" id="hmRegSample">Filter out vagrants</button>
+          <span class="fine">Samples 24 days across 2 years (1/month, cached locally) to drop historical strays.</span>
+        </div>
+      </div>`;
+    } else if (freq.status === "loading") {
+      const pctW = Math.max(3, Math.round((freq.done / Math.max(1, freq.total)) * 100));
+      freqEl.innerHTML = `<div class="hm-reg-freq">
+        <div class="fine">${freq.note ? esc(freq.note) : `Checking ${freq.total} sample days across 2 years… ${freq.done}/${freq.total}`}</div>
+        <div class="progress"><i style="width:${pctW}%"></i></div>
+      </div>`;
+    } else if (freq.status === "error") {
+      freqEl.innerHTML = `<div class="hm-reg-freq"><div class="msg bad" style="margin:0">${esc(freq.error)} <a id="hmRegSampleRetry">Try again</a></div></div>`;
+    } else if (!freq.withData) {
+      freqEl.innerHTML = `<div class="hm-reg-freq"><p class="fine" style="margin:0">No eBird checklists found on those ${freq.total} sample days for this region, so all-time species are shown.</p></div>`;
+    } else {
+      const miss = freq.failed ? ` ${freq.failed} day${freq.failed === 1 ? "" : "s"} couldn't be loaded (<a id="hmRegSampleRetry">retry</a>).` : "";
+      freqEl.innerHTML = `<div class="hm-reg-freq done">
+        <div class="hm-reg-freq-row">
+          <label class="hm-reg-freq-lbl">Regularity
+            <select id="hmRegMin" aria-label="Filter out vagrants by regularity">
+              <option value="0" ${hmReg.minDays === 0 ? "selected" : ""}>All-time (include vagrants)</option>
+              <option value="1" ${hmReg.minDays === 1 ? "selected" : ""}>Hide vagrants (1+ of ${freq.withData} days)</option>
+              <option value="2" ${hmReg.minDays === 2 ? "selected" : ""}>Regular only (2+ of ${freq.withData} days)</option>
+              <option value="4" ${hmReg.minDays === 4 ? "selected" : ""}>Common only (4+ of ${freq.withData} days)</option>
+            </select>
+          </label>
+        </div>
+        <p class="fine" style="margin:4px 0 0">Sampled 1 day/month over 2 years (${freq.withData} of ${freq.total} days had checklists).${miss}</p>
+      </div>`;
+    }
+  }
+
   const q = hmReg.q.toLowerCase();
-  let shown = allSp;
+  let shown = baseSp;
   if (lifeOn() && hmReg.lifersOnly) shown = shown.filter(isLifer);
   if (hmReg.starredOnly) shown = shown.filter(isStarred);
   if (q) {
@@ -3245,9 +3374,14 @@ function renderHmRegionList() {
       const byF = !direct && isStarredByFamily(s);
       const on = direct || byF;
       const tip = direct ? "Remove from targets" : byF ? `Target via starred family (${fam}). Click to also star this species.` : "Star as a target";
-      return `<li class="${isLifer(s) ? "lifer" : ""} ${on ? "starred" : ""}">
+      const n = hasFreq ? (freq.counts.get(s.code) || 0) : null;
+      const rateHTML = hasFreq
+        ? `<span class="hm-reg-rate" title="Reported on ${n} of ${freq.withData} sample days across 2 years"><span class="hm-reg-n">${n}/${freq.withData}</span><span class="bar"><i style="width:${n ? Math.max(6, Math.round((n / freq.withData) * 100)) : 0}%"></i></span></span>`
+        : "";
+      return `<li class="${isLifer(s) ? "lifer" : ""} ${on ? "starred" : ""} ${hasFreq && n === 0 ? "hm-reg-miss" : ""}">
         <button type="button" class="star-btn ${on ? "on" : ""} ${byF ? "via-fam" : ""}" data-star="${esc(s.code)}" title="${esc(tip)}" aria-pressed="${on}">${on ? "★" : "☆"}</button>
-        <div><a href="https://ebird.org/species/${encodeURIComponent(s.code)}" target="_blank" rel="noopener">${esc(s.com)}</a>${liferTagHTML(s)}<div class="sci">${esc(s.sci)}</div></div>
+        <div class="hm-reg-sp"><a href="https://ebird.org/species/${encodeURIComponent(s.code)}" target="_blank" rel="noopener">${esc(s.com)}</a>${liferTagHTML(s)}<div class="sci">${esc(s.sci)}</div></div>
+        ${rateHTML}
       </li>`;
     }).join("")}</ul>`;
   }
@@ -3256,12 +3390,14 @@ function renderHmRegionList() {
 
 $("#hmRegion").addEventListener("click", (e) => {
   if (e.target.closest("#hmRegBack")) { setTab(hmReg.prevTab || "trip"); return; }
+  if (e.target.closest("#hmRegSample, #hmRegSampleRetry")) { e.preventDefault(); loadHmRegionFreq(hmReg.code); return; }
   const starFam = e.target.closest("[data-star-fam]");
   if (starFam) { e.preventDefault(); toggleStarFamily(starFam.dataset.starFam); }
 });
 $("#hmRegion").addEventListener("change", (e) => {
   if (e.target.id === "hmRegLifers") { hmReg.lifersOnly = e.target.checked; renderHmRegionList(); }
   if (e.target.id === "hmRegStarred") { hmReg.starredOnly = e.target.checked; renderHmRegionList(); }
+  if (e.target.id === "hmRegMin") { hmReg.minDays = +e.target.value || 0; renderHmRegionList(); }
 });
 $("#hmRegion").addEventListener("input", (e) => {
   if (e.target.id === "hmRegSearch") { hmReg.q = e.target.value.trim(); renderHmRegionList(); }
